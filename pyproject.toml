@@ -1,0 +1,21 @@
+[project]
+name = "depbook"
+version = "0.1.0"
+description = "What you know about each third-party dependency and what each project decided about it, in small files an AI agent can query"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+keywords = ["dependencies", "supply-chain", "security", "allowlist", "osv"]
+dependencies = []  # standard library only
+
+[project.urls]
+Repository = "https://github.com/theaspect/depbook"
+
+[project.scripts]
+depbook = "depbook.depbook:run"
+
+[build-system]
+requires = []  # release.py is the backend: nothing is downloaded to build
+build-backend = "release"
+backend-path = ["."]
