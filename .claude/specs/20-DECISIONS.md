@@ -2,6 +2,39 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D023 — A range without a fix isn't over at its end (2026-12-26)
+
+A version above `<= 1.5`, or above a bare `1.5`, is "can't tell" when no fix is named. `< 1.5` still ends there, `= 1.5` is that
+version only, and a fix in another line of the advisory counts when it is newer than the end.
+*Why:* `<= b7991` in llama.cpp is what somebody tested, and nothing says it was fixed since. next.js writes `15.0.0` for all of
+15. Of 655 advisories in 43 repositories, 16 lines are like this, so it stays rare. Rejected: "affected", since many
+are fixed; ignoring the other lines, which would leave every later next.js in doubt for good.
+
+## D022 — An `accept` that isn't needed is reported, not removed (2026-12-26)
+
+`check` and `advisories` name it when a source lists the advisory with a fix, and none says that it affects this version.
+The exit code stays.
+*Why:* a forgotten one hides the advisory if it comes back, say after a downgrade. Rejected: also reporting those no source lists,
+since silence may be a gap in the source (D002); those without a fix, since `<= b7991` may only be the last version
+somebody tried; removing it, since another version in use may need it, and it was the
+user's word.
+
+## D021 — A fix that is a commit is looked for in our history (2026-12-26)
+
+When the range can't tell, and the fix of a `github:` package is a commit, GitHub's comparison says whether our version
+contains it. All the commits named must be there. Found means not affected, and the evidence is printed. Anything else
+stays "can't tell".
+*Why:* llama.cpp names commits, so people compared them by hand. Rejected: "affected" when it isn't there, since a fix can
+be applied as another commit; the same for npm, PyPI or Maven, since in a repository of many packages the tag `v1.2.3`
+may be another package's; commits found in the description, which also names those that brought the bug.
+
+## D020 — An `accept` can be for some versions only (2026-12-26)
+
+`accept ... --versions` takes ranges, like `approve`. For any other version, or one that can't be compared, the advisory
+counts again and the output says why. Without it an `accept` holds for all, as before.
+*Why:* "the code isn't in this commit" says nothing about the next one. Rejected: binding each to the version of that day,
+since "the server is never built" holds for all, and accepting the same thing at every update teaches people not to read.
+
 ## D019 — Git hooks look for private words (2026-12-26)
 
 They check the added lines, file names, messages and addresses of each commit, and all of them again at a push. The list of

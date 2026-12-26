@@ -68,6 +68,79 @@ class Check(ProjectTest):
         self.assertEqual(self.check()[0], depbook.NO)
         self.assertIn("GHSA-1 was accepted until", self.run_command("stale")[1])
 
+    def test_accepted_for_some_versions_only(self):
+        self.sources["https://api.osv.dev"] = [osv_advisory("GHSA-1")]
+        for versions, expected in {"1.4.1": depbook.OK, "~1.4.0": depbook.OK, "1.4.0": depbook.NO}.items():
+            self.run_command("accept", "npm:a", "GHSA-1", "not in this one", "--versions", versions)
+            code, output = self.check()
+            self.assertEqual(code, expected, output)
+        self.assertIn("GHSA-1 [accepted only for 1.4.0]", output)
+        self.run_command("accept", "npm:a", "GHSA-1", "neither", "--versions", "1.4.0", "--versions", "1.4.1")
+        self.assertEqual(self.check()[0], depbook.OK)
+
+    def test_advisories_knows_what_is_accepted(self):
+        self.sources["https://api.osv.dev"] = [osv_advisory("GHSA-1")]
+        self.assertEqual(self.run_command("advisories")[0], depbook.NO)
+        self.run_command("accept", "npm:a", "GHSA-1", "never called")
+        for arguments in ((), ("npm:a@1.4.1",)):
+            code, output = self.run_command("advisories", *arguments)
+            self.assertEqual(code, depbook.OK, output)
+            self.assertIn("GHSA-1 [accepted]", output)
+
+    def test_an_acceptance_nobody_needs_is_named(self):
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1.2", fixed="1.2")]
+        self.run_command("accept", "npm:a", "GHSA-1", "never called")
+        self.run_command("accept", "npm:a", "GHSA-2", "no source lists it")
+        code, output = self.check()
+        self.assertEqual(code, depbook.OK)
+        self.assertIn("GHSA-1 is accepted, but doesn't affect 1.4.1", output)
+        self.assertNotIn("GHSA-2", output)
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "<= 1.2", fixed="")]  # maybe only the last one tried
+        depbook.feed.cache_clear()
+        self.assertNotIn("is accepted, but", self.check()[1])
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1.2", fixed="1.2")]
+        depbook.feed.cache_clear()
+        for answer in ([osv_advisory("GHSA-1")], OSError("offline")):  # it is needed, or may be
+            self.sources["https://api.osv.dev"] = answer
+            self.assertNotIn("is accepted, but", self.check()[1])
+
+    def test_a_fix_that_is_a_commit_is_looked_for_in_our_history(self):
+        fix = f"compare/c78fb90...{'c' * 40}"
+        for answer, expected, text in [
+            ({"status": "ahead"}, depbook.OK, "NOT affected, its fix c78fb90 is in the history of b9"),
+            ({"status": "identical"}, depbook.OK, "NOT affected"),
+            ({"status": "behind"}, depbook.UNSURE, "c78fb90 is not in the history of b9"),
+            ({"status": "diverged"}, depbook.UNSURE, "c78fb90 is not in the history of b9"),
+            ({}, depbook.UNSURE, "is not in the history"),
+            (OSError("rate limit"), depbook.UNSURE, "nobody said whether b9 has c78fb90 (rate limit)"),
+        ]:
+            self.sources = {
+                fix: answer,
+                "https://api.osv.dev": [],
+                "o/a": [feed_advisory("GHSA-1", "<= 55d4206c8", name="a", fixed=">= c78fb90")],
+            }
+            depbook.feed.cache_clear()
+            code, output = self.run_command("advisories", "github:o/a@b9")
+            self.assertEqual(code, expected, output)
+            self.assertIn(text, output)
+
+    def test_every_commit_of_a_fix_must_be_there(self):
+        self.sources = {"compare/c78fb90": {"status": "ahead"}, "compare/26a48ad": {"status": "diverged"}}
+        for patched, expected in {
+            "c78fb90": True,
+            "c78fb90, 26a48ad": None,
+            "c78fb90, a later build": None,
+            "20250622": None,  # a date, not a commit
+            "": None,
+        }.items():
+            self.assertIs(depbook.has_fix("o/a", "b9", patched)[0], expected, patched)
+
+    def test_only_a_repository_itself_is_searched_for_a_fix(self):
+        self.sources["compare/"] = {"status": "ahead"}  # its tag v1.4.1 may be another package's
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "<= 55d4206c8", fixed="c78fb90")]
+        self.assertEqual(self.check()[0], depbook.UNSURE)
+        self.assertNotIn("compare", str(self.asked))
+
     def test_a_range_that_ends_before_its_fix_is_not_clean(self):
         self.sources["o/a"] = [feed_advisory("GHSA-1", "< b7437", name="o/a", fixed="b7824")]
         for version, expected in {
@@ -114,6 +187,32 @@ class Check(ProjectTest):
             ("1.7", "<= 55d4206c8", "c78fb90", None),
         ]:
             self.assertIs(depbook.is_affected(version, spec, patched), expected, f"{version}, {spec}, {patched}")
+
+    def test_a_range_without_a_fix_is_not_over_at_its_end(self):
+        for version, spec, patched, elsewhere, expected in [
+            ("b12870", "<= b7991", "", "", None),
+            ("b7000", "<= b7991", "", "", True),
+            ("1.6", "< 1.5", "", "", False),  # 1.5 itself is said to be fine
+            ("1.6", "= 1.5", "", "", False),  # this one only, such as a hijacked release
+            ("1.9", ">= 2.0, <= 2.1", "", "", False),
+            ("14.2", "14.0.0", "", "15.5.10, 16.1.5", None),
+            ("15.2", "15.0.0", "15.5.10", "15.5.10, 16.1.5", None),
+            ("15.5.11", "14.0.0", "", "15.5.10, 16.1.5", False),
+            ("16.2", "15.0.0", "15.5.10", "15.5.10, 16.1.5", False),
+            ("3.6", "<= 3.5", "", "2.0.5", None),  # the fix of an older branch says nothing
+        ]:
+            self.assertIs(
+                depbook.is_affected(version, spec, patched, elsewhere), expected, f"{version}, {spec}, {patched}"
+            )
+        lines = [
+            feed_advisory("GHSA-1", *line)["vulnerabilities"][0]
+            for line in (("1.2.0", "a", ""), ("1.3.0", "a", "1.3.5"))
+        ]
+        for version, expected in {"1.2.5": depbook.UNSURE, "1.3.2": depbook.UNSURE, "1.4.1": depbook.OK}.items():
+            self.sources["o/a"] = [feed_advisory("GHSA-1", "") | {"vulnerabilities": lines}]
+            self.sources["registry.npmjs.org"] = {"time": {version: "2026-01-01T00:00:00.000Z"}}
+            code, output = self.run_command("advisories", f"npm:a@{version}")
+            self.assertEqual(code, expected, output)
 
     def test_a_version_no_registry_has_is_not_clean(self):
         self.assertEqual(self.run_command("advisories", "npm:a@1.4.1")[0], depbook.OK)

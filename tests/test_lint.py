@@ -35,6 +35,17 @@ class Lint(ProjectTest):
             self.decide(text)
             self.assertIn(expected, self.problems())
 
+    def test_accepted_versions(self):
+        for versions, expected in {
+            '["1.4.1", "~1.5"]': depbook.OK,
+            '"1.4.1"': depbook.NO,
+            "[]": depbook.NO,
+            '["1.4.x"]': depbook.NO,
+        }.items():
+            terms = f'26\n[accepted]\nGHSA-1 = {{ reason = "why", versions = {versions} }}\n+++'
+            self.decide(DECISION.replace("26\n+++", terms))
+            self.assertEqual(self.run_command("lint")[0], expected, versions)
+
     def test_facts(self):
         depbook.write(self.ours(), "+++\n+++\nAPP-123 and ghp_" + "a" * 36)
         self.run_command("config", r"private_words=APP-\d+")

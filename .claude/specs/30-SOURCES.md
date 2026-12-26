@@ -18,6 +18,9 @@ How the services depbook asks behave. Read it before changing a request, and add
 - A repository without published advisories answers its feed with `[]`, so that says nothing about whether it has any.
 - People type a feed's package names, ranges and fixes by hand: `llama.cpp` for `ggml-org/llama.cpp`, `All`,
   `2023.09.24 - 2024.07.02`, `< nightly 2023.09.24.003044`, commits, or a range that ends before its fix.
+- `/repos/{repo}/compare/{fix}...{ours}` says `ahead` or `identical` when our commit contains the fix, `behind` or `diverged`
+  when it doesn't, and answers 404 for a commit it doesn't know. Short commits and tags work. With `per_page=1&page=2` it
+  leaves out the changed files: 15 KB for 5046 commits of llama.cpp.
 - One advisory can list several packages, such as the project's forks, each with its own range.
 - Without a token it allows 60 calls an hour.
 
