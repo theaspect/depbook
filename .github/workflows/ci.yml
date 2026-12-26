@@ -9,6 +9,13 @@ on:
 
 permissions: {}
 
+concurrency: # a newer push makes the older run pointless
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1" # the Windows runner's console is cp1252, and a failing test may print any symbol
+
 jobs:
   lint:
     runs-on: ubuntu-24.04

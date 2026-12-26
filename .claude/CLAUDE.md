@@ -56,9 +56,13 @@ another version of ruff formats differently.
 - **Installed copies must keep working** on the files they already have. Don't rename a field, a setting or a command
   without reading the old name too.
 - **Tests touch no network** and run no Gradle. After changing `GRADLE_SCRIPT` or `run_gradle`, also run `audit` on a
-  copy of a real Gradle project: mocks can't show that Gradle refuses the script.
+  copy of a real Gradle project: mocks can't show that Gradle refuses the script. After changing a request to OSV, GitHub
+  or a registry, run `advisories` or `check` on a real package: canned answers repeat what we believe about the service.
+  What it showed goes to [30-SOURCES](specs/30-SOURCES.md).
 - **This repository is public.** No names of private projects, people, tickets or paths of this machine, in code, tests,
   specs or `.depbook/`.
+- **Never guess at an unclear or incomplete spec:** stop, ask with a concrete example, update the spec, then build. A guess
+  builds the wrong thing, and the next session needs the answer too.
 - **Log a decision** in [20-DECISIONS](specs/20-DECISIONS.md), with its *Why* and the rejected alternative.
 - Style: flat code, guard clauses, comments that say why. Every function outside `tests/` has type annotations.
 

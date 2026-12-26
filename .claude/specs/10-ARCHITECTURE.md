@@ -44,5 +44,7 @@ leave the book.
 
 - `pnpm-lock.yaml` and workflows are read line by line, since Python has no YAML reader.
 - Gradle build files are read with regular expressions. A version put together in code can't be read, and is reported.
-- npm's full package document is needed for release dates. For a package with many versions it is tens of megabytes.
+- **What is slow** is the network; the script itself takes 0.4 s (measured 2026-12-26, one run each):
+  - `check npm:vite` 33 s: release dates are only in npm's full document, 39 MB for vite. A small package takes 3 s.
+  - `check pypi:ruff` 9 s, and `advisories --used` 8 s for 3 packages: the sources are asked one after another.
 - Maven repositories say nothing about publishers, install scripts or withdrawn versions.
