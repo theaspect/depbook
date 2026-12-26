@@ -38,6 +38,7 @@ Get the `depbook` command with `pip install depbook`, or clone this repository a
 3. Optionally, `depbook share work` turns `~/.depbook` into a folder that also keeps the group's facts in one place.
 
 [SKILL.md](https://github.com/theaspect/depbook/blob/main/SKILL.md) has every command, the rules and the settings.
+`depbook help` is the short version.
 
 ## Check in CI
 
@@ -93,7 +94,7 @@ It overwrites local edits to the copy: change the tool in this repository instea
 and the rules, for people and agents alike. A project that uses depbook gets none of this, only the script, the skill
 and the license.
 
-To release, raise `version` in `pyproject.toml`, commit and push, then push its tag:
+To release, raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, commit and push, then push its tag:
 
 ```bash
 git tag v0.1.1

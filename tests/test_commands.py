@@ -3,6 +3,8 @@
 """The commands that change entries, settings and the installed copy."""
 
 import base64
+import contextlib
+import io
 import os
 from pathlib import Path
 from unittest import mock
@@ -82,6 +84,23 @@ class Editing(ProjectTest):
         for line in ('group = "work"', "stale_days = 30", "public = true", '"cargo" = "crates.io"', '"npm" = "npm"'):
             self.assertIn(line, output)
         self.assertNotIn("min_age_days", depbook.read(self.project / "config.toml"))  # only what was set
+
+    def test_help(self):
+        code, overview = self.run_command()
+        self.assertEqual(code, depbook.UNSURE)
+        for text in ("decide:", "  audit       is everything", "exit codes:"):
+            self.assertIn(text, overview)
+        for arguments, expected in {
+            ("help",): overview,
+            ("--help",): overview,
+            ("help", "audit"): "usage: depbook audit ",
+            ("help", "repos", "add"): "usage: depbook repos add ",
+        }.items():
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
+                depbook.main(arguments)
+            self.assertEqual(stopped.exception.code, 0)
+            self.assertIn(expected, output.getvalue())
 
     def test_the_skill_describes_every_command(self):
         skill = depbook.read(Path(depbook.__file__).with_name("SKILL.md"))

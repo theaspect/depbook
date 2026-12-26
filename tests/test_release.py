@@ -29,6 +29,10 @@ class Release(unittest.TestCase):
             names = {name for name in wheel.namelist() if ".dist-info/" not in name}
         self.assertEqual(names, {"depbook/__init__.py", *(f"depbook/{name}" for name in depbook.TOOL)})
 
+    def test_the_script_knows_its_version(self):
+        self.assertEqual(depbook.VERSION, release.VERSION)
+        self.assertRegex(depbook.version_text(), r"^depbook \S+, git blob [0-9a-f]{12}$")
+
     def test_ci_swaps_its_identity_for_a_token(self):
         asked = []
 

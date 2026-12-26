@@ -64,6 +64,7 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `config [name=value ...]` | Shows or changes this project's settings, listed below |
 | `install <project> [--group work]` | Copies depbook into another project |
 | `update [--ref <tag or commit>] [--clone <folder>]` | Replaces this copy of depbook with GitHub's latest, that version, or a local clone's |
+| `help [command]`, `--version` | The options of a command, and which depbook this is. `git log --find-object=<blob>` in its repository finds the commit |
 
 **Fields for `set`.** For a list, repeat the name: `feeds=<url> feeds=<url>`.
 - Facts: `repository`, `registry`, `feeds`, `publisher`, `license`, `reviewed` (the version looked at), `checked` (when).

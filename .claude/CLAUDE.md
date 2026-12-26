@@ -70,5 +70,6 @@ package is not approved: don't install it.
 
 ## Releases
 
-Raise `version` in `pyproject.toml`; the user commits, pushes and tags ([README](../README.md#develop)). A tag publishes
-to PyPI after their approval on GitHub. PyPI never takes the same version twice.
+Raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, which a test compares. The user commits, pushes and
+tags ([README](../README.md#develop)). A tag publishes to PyPI after their approval on GitHub. PyPI never takes the same
+version twice.

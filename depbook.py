@@ -35,6 +35,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
+VERSION = "0.2.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -2302,19 +2303,57 @@ def copy_tool(files: dict[str, str], folder: Path) -> None:
 # --- The command line
 
 
+def version_text() -> str:
+    """Copies between two releases share a number, so also what git calls this very file."""
+    script = read(Path(__file__)).encode()
+    blob = hashlib.sha1(b"blob %d\0" % len(script) + script, usedforsecurity=False).hexdigest()
+    return f"depbook {VERSION}, git blob {blob[:12]}"
+
+
+def help_command(options: argparse.Namespace) -> int:
+    build_parser().parse_args([*options.command, "--help"])  # prints and exits
+    return OK
+
+
+HELP_END = """
+examples:
+  depbook check npm:vite@7.3.8
+  depbook add npm:vite@7.3.8 --versions "~7.3.8" --why "builds the web pages"
+  depbook audit
+
+exit codes: 0 fine, 1 no, 2 can't tell or a wrong command
+one command: depbook help <command>
+all the rest: SKILL.md beside this script, https://github.com/theaspect/depbook
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="depbook", description="Dependency facts and decisions, one file per package")
-    commands = parser.add_subparsers(required=True, metavar="command")
+    parser = argparse.ArgumentParser(
+        prog="depbook",
+        usage="depbook <command> [options]",
+        description="What you know about each dependency, and what this project decided about it.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=version_text())
+    # argparse can't group commands, so the overview is written here
+    commands = parser.add_subparsers(prog="depbook", metavar="command", help=argparse.SUPPRESS)
+    overview: list[str] = []
+
+    def section(title: str) -> None:
+        overview.append(f"\n{title}:")
 
     def command(
         name: str, run: Callable[..., int], text: str, *positional: str, group: typing.Any = commands
     ) -> argparse.ArgumentParser:
         added = group.add_parser(name, help=text, description=text)
+        if group is commands:
+            overview.append(f"  {name:<11} {text}")
         added.set_defaults(run=run)
         for argument in positional:
             added.add_argument(argument)
         return added
 
+    section("look up")
     command("show", show, "print one package's decision and facts", "package")
     command("list", list_entries, "one line per package").add_argument(
         "text", nargs="?", default="", help="only lines containing this"
@@ -2323,16 +2362,18 @@ def build_parser() -> argparse.ArgumentParser:
     asking = command("advisories", advisories, "ask OSV and the projects' own feeds")
     asking.add_argument("packages", nargs="*", help="npm:vite@7.3.8 ... (default: every reviewed version here)")
     asking.add_argument("--used", action="store_true", help="every version the project uses, with all it brings along")
+    command("stale", stale, "due reminders, old facts, waiting proposals, expired acceptances")
+
+    section("check the whole project")
     auditing = command("audit", audit, "is everything the project uses approved")
     for each in (asking, auditing):
         running = each.add_mutually_exclusive_group()
         running.add_argument("--no-gradle", action="store_true", help="only read the files, run nothing")
         running.add_argument("--run-gradle", action="store_true", help="run Gradle even with unapproved plugins")
         each.add_argument("--offline", action="store_true", help="let Gradle use only what it has already downloaded")
-    command("stale", stale, "due reminders, old facts, waiting proposals, expired acceptances")
-
     command("lint", lint, "are the files in order: headers, ranges, missing facts, secrets. Offline")
 
+    section("decide")
     adding = command("add", add, "start a proposed decision and its facts", "package")
     adding.add_argument("--scope", choices=SCOPES, default="build")
     suggesting = command("suggest", suggest, "who has facts on what this project uses without a decision")
@@ -2352,11 +2393,12 @@ def build_parser() -> argparse.ArgumentParser:
     hurrying.add_argument("reason", nargs="?")
     for each in (accepting, reminding, hurrying):
         each.add_argument("--drop", action="store_true", help="take it back")
-    command("set", set_fields, f"change fields: {', '.join(FACT_FIELDS | DECISION_FIELDS)}", "package").add_argument(
-        "values", nargs="+", metavar="name=value"
+    command("set", set_fields, "change fields of the facts or the decision", "package").add_argument(
+        "values", nargs="+", metavar="name=value", help=f"one of: {', '.join(FACT_FIELDS | DECISION_FIELDS)}"
     )
     command("remove", remove, "forget a package in this project; others keep their facts", "package")
 
+    section("share and set up")
     command("sync", sync, "exchange facts, never decisions").add_argument(
         "--dry-run", action="store_true", help="only say what would be copied"
     )
@@ -2379,11 +2421,17 @@ def build_parser() -> argparse.ArgumentParser:
     updating = command("update", update, "bring this project's copy of depbook up to date from GitHub")
     updating.add_argument("--ref", default="main", help="a branch, tag or commit (default: main)")
     updating.add_argument("--clone", help="read this local clone instead of GitHub")
+    command("help", help_command, "this text, or one command's options").add_argument("command", nargs="*")
+    parser.epilog = "\n".join(overview).lstrip() + "\n" + HELP_END
     return parser
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
-    options = build_parser().parse_args(arguments)
+    parser = build_parser()
+    options = parser.parse_args(arguments)
+    if "run" not in options:  # not OK: a check that lost its name must not pass
+        parser.print_help()
+        return UNSURE
     try:
         return options.run(options)
     except DepbookError as error:
