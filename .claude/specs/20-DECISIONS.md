@@ -2,6 +2,26 @@
 
 Newest on top. Each has a *Why* that names the rejected alternative.
 
+## D015 — OSV is asked by commit about `github:` packages (2026-12-26)
+
+A tag is looked up on GitHub first. An empty answer is a note, never "clean".
+*Why:* a CVE of whisper.cpp was only in OSV, under commits, and its own feed is empty. OSV answers an unknown commit and a
+clean one alike. Rejected: only for versions that are commits, since most are pinned by tag.
+
+## D014 — In its own feed, every advisory is about a `github:` package (2026-12-26)
+
+*Why:* maintainers type the package's name by hand. Of llama.cpp's 13 advisories one names `ggml-org/llama.cpp`, the
+others `llama.cpp` or nothing, and they were skipped without a word. Rejected: also accepting the short name only, since
+the empty ones would still be missed; counting every line of an advisory that names ours, since the others are forks.
+
+## D013 — A range that ends before its fix is "can't tell" (2026-12-26)
+
+In a project's own feed, a version past the end of the range but older than every fix gives exit 2.
+*Why:* llama.cpp's GHSA-96jg-mvhq-q7q7 says `< b7437` and names the fix `b7824`, so b7500 would have passed as clean.
+Rejected: trusting the range alone, and calling such a version affected, since the fix may be the wrong one.
+
+A range without an end, such as `>= 1.0` or "All versions before patch", ends at its fix.
+
 ## D012 — ruff, ty and coverage for development (2026-12-26)
 
 Pinned by hash in `requirements-dev.txt`, approved in `.depbook/`, and run by CI in a job of their own.

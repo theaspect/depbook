@@ -32,7 +32,10 @@ class Check(ProjectTest):
         self.assertEqual(code, depbook.NO)
         self.assertIn("GHSA-1 [SOURCES DISAGREE]", output)
         self.assertIn("api.osv.dev: doesn't list it", output)
-        self.sources = {"https://api.osv.dev": [osv_advisory("GHSA-1")], "o/a": [feed_advisory("GHSA-1", "< 1.2")]}
+        self.sources = {
+            "https://api.osv.dev": [osv_advisory("GHSA-1")],
+            "o/a": [feed_advisory("GHSA-1", "< 1.2", fixed="1.2")],
+        }
         depbook.feed.cache_clear()
         code, output = self.check()
         self.assertEqual(code, depbook.NO)
@@ -65,16 +68,76 @@ class Check(ProjectTest):
         self.assertEqual(self.check()[0], depbook.NO)
         self.assertIn("GHSA-1 was accepted until", self.run_command("stale")[1])
 
-    def test_an_action_is_checked_in_its_own_feed_only(self):
+    def test_a_range_that_ends_before_its_fix_is_not_clean(self):
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "< b7437", name="o/a", fixed="b7824")]
+        for version, expected in {
+            "b7000": depbook.NO,
+            "b7500": depbook.UNSURE,
+            "b7824": depbook.OK,
+            "b12870": depbook.OK,
+        }.items():
+            code, output = self.run_command("advisories", f"github:o/a@{version}")
+            self.assertEqual(code, expected, output)
+
+    def test_a_repositorys_own_feed_is_about_it_whatever_name_it_gives(self):
+        for name in ("a", "", None, "something else"):
+            self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1.6", name=name)]
+            depbook.feed.cache_clear()
+            code, output = self.run_command("advisories", "github:o/a@1.4.1")
+            self.assertEqual(code, depbook.NO, output)
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "") | {"vulnerabilities": []}]
+        depbook.feed.cache_clear()
+        self.assertEqual(self.run_command("advisories", "github:o/a@1.4.1")[0], depbook.UNSURE)
+        fork = feed_advisory("GHSA-1", ">= 1.0", name="a-fork", fixed="")["vulnerabilities"]
+        ours = feed_advisory("GHSA-1", "< 1.4", fixed="1.4")
+        self.sources["o/a"] = [ours | {"vulnerabilities": ours["vulnerabilities"] + fork}]
+        depbook.feed.cache_clear()
+        self.assertEqual(self.run_command("advisories", "github:o/a@1.4.1")[0], depbook.OK)
+
+    def test_an_older_branch_is_not_below_its_fix(self):
+        self.assertIs(depbook.is_affected("1.9", ">= 2.0, < 2.1", "2.1"), False)
+        self.assertIs(depbook.is_affected("1.6", "< 1.5", "1.5, 2.0"), False)
+        self.assertIsNone(depbook.is_affected("1.5.1", "< 1.5", ">= 1.5.2"))
+
+    def test_the_fix_ends_a_range_without_an_end(self):
+        for version, spec, patched, expected in [
+            ("b12870", "All versions before patch", ">= b5662", False),
+            ("b5000", "All versions before patch", ">= b5662", None),
+            ("1.7", ">= 1.0", "1.6", False),
+            ("1.5", ">= 1.0", "1.6", True),
+            ("0.9", ">= 1.0", "1.6", False),
+            ("1.7", "", "1.6", False),
+            ("1.5", "", "1.6", True),
+            ("1.7", "", "1.6, 2.1", None),  # which branch it is on, nobody says
+            ("1.7", ">= 1.0", "", True),
+            ("1.7", "", "", None),
+            ("1.7", "<= 55d4206c8", "c78fb90", None),
+        ]:
+            self.assertIs(depbook.is_affected(version, spec, patched), expected, f"{version}, {spec}, {patched}")
+
+    def test_osv_is_asked_by_commit(self):
+        self.sources["https://api.osv.dev"] = [osv_advisory("CVE-1")]
+        for version, commit in {"1.4.1": "c" * 40, "d" * 40: "d" * 40}.items():
+            code, output = self.run_command("advisories", f"github:o/a@{version}")
+            self.assertEqual(code, depbook.NO, output)
+            self.assertIn({"commit": commit}, [body for _, body in self.asked])
+
+    def test_osv_not_knowing_a_commit_is_not_clean(self):
+        code, output = self.run_command("advisories", "github:o/a@1.4.1")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("lists nothing for commit cccccccccccc", output)
+
+    def test_an_action_is_checked_in_its_own_feed(self):
         self.decide(name="github/o/a")
-        self.sources = {"releases/tags/1.4.1": {"published_at": "2026-01-01T00:00:00Z"}, "o/a": []}
+        released = {"published_at": "2026-01-01T00:00:00Z"}
+        self.sources = {"releases/tags/1.4.1": released, "o/a": [], "https://api.osv.dev": []}
         code, output = self.check(package="github:o/a")
         self.assertEqual(code, depbook.UNSURE)
         self.assertIn("publishes no advisories there", output)
-        self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1", name="o/a")]
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1", name="o/a", fixed="1")]
         depbook.feed.cache_clear()
         self.assertEqual(self.check(package="github:o/a")[0], depbook.OK)
-        self.assertNotIn("osv.dev", str(self.asked))
+        self.assertNotIn("ecosystem", str(self.asked))  # OSV has none for GitHub, only commits
 
 
 class Age(ProjectTest):

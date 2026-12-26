@@ -37,7 +37,7 @@ def osv_advisory(identifier, *aliases, fixed="1.5", name="a"):
     }
 
 
-def feed_advisory(identifier, affected, name="a"):
+def feed_advisory(identifier, affected, name="a", fixed="1.6"):
     return {
         "ghsa_id": identifier,
         "cve_id": None,
@@ -45,7 +45,7 @@ def feed_advisory(identifier, affected, name="a"):
         "severity": "high",
         "updated_at": "2026-02-03",
         "vulnerabilities": [
-            {"package": {"name": name}, "vulnerable_version_range": affected, "patched_versions": "1.6"}
+            {"package": {"name": name}, "vulnerable_version_range": affected, "patched_versions": fixed}
         ],
     }
 
@@ -78,6 +78,8 @@ class ProjectTest(unittest.TestCase):
         self.asked.append((url, body))
         if url.endswith("/repos/o/a"):
             return self.repository, {}
+        if "/commits/refs/tags/" in url:
+            return {"sha": "c" * 40}, {}
         for source, answer in self.sources.items():
             if source not in url:
                 continue

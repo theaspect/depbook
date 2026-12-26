@@ -52,6 +52,13 @@ class Ranges(unittest.TestCase):
             ("4.1.100.Final", "4.1.91.Final =< 4.1.117.Final", None),
             ("7.3.8", "8.4.0-beta.1", False),
             ("7.3.8", ">= 8.0.0-rc1, < 8.2", False),
+            # Tags that count builds, such as llama.cpp's
+            ("b12870", "< b7824", False),
+            ("b7823", "< b7824", True),
+            ("b12870", "[b12870, b13000)", True),
+            ("b7824", "< 8000", None),
+            ("b7824", "< r8000", None),
+            ("b782412", "< b7824", None),
             # We don't guess
             ("1.5.0-rc1", "~1.4.0", None),
             ("1.5.0", "< 1.5.0-rc1", None),

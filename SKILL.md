@@ -169,15 +169,20 @@ Maven repositories publish none of the first four. No warning isn't proof that a
 ## Advisory sources
 
 `check` and `advisories` ask every source and show each one's answer. They never settle a contradiction:
-- **OSV:** npm, Maven and PyPI. It can lag weeks behind a project, or never list its advisory.
+- **OSV:** npm, Maven and PyPI by version, `github:` by commit: the version itself, or the one its tag points to. "Lists
+  nothing for commit" isn't clean: it says that about repositories it doesn't know too. OSV can lag weeks behind a project, or never list its advisory.
 - **The project's own feed:** the Security tab of the GitHub `repository`. When advisories are published in another
-  repository, add it to `feeds` as `https://github.com/owner/repo`. An action's feed is its own repository.
+  repository, add it to `feeds` as `https://github.com/owner/repo`. The feed of a `github:` package is its own
+  repository, and every advisory there counts. When one lists several packages, only the lines that name ours or none do.
 - **Any other page** in `feeds`, such as https://tomcat.apache.org/security-9.html, is printed as "read by hand". Read it.
 
 How to read the answer:
 - **One source saying "affected" is enough** for exit 1, even when the others don't list it.
 - **`SOURCES DISAGREE`:** find out who is right. Read the advisory, compare the `changed` dates, and check that the code
   it names is in our version. Tell the user. If it doesn't affect us, propose an `accept`, with the evidence.
+- **"can't tell from its range and fix":** the range can't be read, or it ends before the version while the fix is newer
+  still, such as `< b7437` with a fix in `b7824`. Read the advisory: the range is often wrong. A range
+  without an end ends at its fix.
 - **"No answer", "publishes no advisories there" and "name other packages" aren't clean.** For the last, ask about the
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
 - Set `GITHUB_TOKEN` if GitHub refuses: without one it allows 60 calls an hour.

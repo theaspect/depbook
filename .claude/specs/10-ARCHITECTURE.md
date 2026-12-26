@@ -19,6 +19,7 @@ leave the book.
 1. **Packages and files:** names, TOML, entries.
 2. **Projects, and where facts come from:** the settings, groups, and which projects may be read.
 3. **Versions:** ranges in Maven's, npm's and pip's notation. Every comparison answers yes, no or can't tell.
+   Tags that count builds (`b7824`) compare with tags of the same letters only.
 4. **Advisories:** OSV and GitHub feeds, each answer kept apart.
 5. **The release:** its age and the warnings.
 6. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find.

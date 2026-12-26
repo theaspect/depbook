@@ -35,7 +35,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.2.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.2.1"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -345,6 +345,12 @@ def number(version: str) -> tuple[tuple[int, ...], bool] | None:
     return tuple(parts), bool(match[2])
 
 
+def build_tag(version: str) -> tuple[str, int] | None:
+    """'b7824' -> ('b', 7824), a tag that only counts builds. At most 5 digits: b782412 could be a short commit."""
+    match = re.fullmatch(r"([A-Za-z]+)(\d{1,5})", version.strip())
+    return (match[1], int(match[2])) if match else None
+
+
 def bounds(spec: str) -> list[tuple[str, str]] | None:
     """A range as [(operator, version)], all of which must hold; None when it can't be read."""
     spec = spec.strip()
@@ -370,6 +376,9 @@ def bounds(spec: str) -> list[tuple[str, str]] | None:
 def holds(version: str, operator: str, bound: str) -> bool | None:
     """True, False, or None when we can't tell."""
     ours, theirs = number(version), number(bound)
+    tag, other = build_tag(version), build_tag(bound)
+    if tag and other and tag[0] == other[0] and not (ours or theirs):  # v8 is a version, not a tag
+        ours, theirs = ((tag[1],), False), ((other[1],), False)
     if ours is None or theirs is None:
         return None
     if ours[0] == theirs[0] and (ours[1] or theirs[1]) and version != bound:
@@ -394,6 +403,21 @@ def in_range(version: str, spec: str) -> bool | None:
     return together([holds(version, operator, bound) for operator, bound in found], all_of=True)
 
 
+def is_affected(version: str, spec: str, patched: str) -> bool | None:
+    """What an advisory's range and its fixes, "1.5.2, 2.0.1", say together. None when we can't tell."""
+    found = bounds(spec) or []
+    fixes = [fix.strip(" >=") for fix in patched.split(",") if fix.strip(" >=")]
+    reached = {holds(version, ">=", fix) for fix in fixes}
+    inside = in_range(version, spec)
+    is_read = all(number(bound) or build_tag(bound) for _, bound in found)
+    if is_read and any(operator in ("<", "<=", "=", "==") for operator, _ in found):
+        past = any(operator in ("<", "<=") and holds(version, operator, bound) is False for operator, bound in found)
+        return None if past and reached == {False} else inside  # past its end but below the fix: one of them is wrong
+    if reached == {True}:  # the range has no end, so the fix is the end
+        return False
+    return True if not spec.strip() and reached == {False} else inside
+
+
 def together(answers: Iterable[bool | None], all_of: bool) -> bool | None:
     """all() or any() where None is "can't tell"."""
     decisive = not all_of
@@ -408,51 +432,87 @@ def together(answers: Iterable[bool | None], all_of: bool) -> bool | None:
 def osv_reports(url: str, ecosystem: str, name: str, version: str | None) -> list[Table]:
     """What one OSV database lists for this version, or for the package when there is none."""
     query = {"package": {"ecosystem": ecosystem, "name": name}} | ({"version": version} if version else {})
+    reports = []
+    for advisory in osv_query(url, query):
+        ranges = [
+            versions
+            for affected in advisory.get("affected", [])
+            if affected.get("package", {}).get("name", "").lower() == name.lower()
+            for versions in affected.get("ranges", [])
+            if versions.get("type") != "GIT"
+        ]
+        reports.append(osv_report(advisory, ranges))
+    return reports
+
+
+def osv_commit_reports(url: str, repository: str, commit: str) -> list[Table]:
+    """What one OSV database lists for a commit. Its fixes are commits too."""
+    address = f"https://github.com/{repository}".lower()
+    reports = []
+    for advisory in osv_query(url, {"commit": commit}):
+        ranges = [
+            versions
+            for affected in advisory.get("affected", [])
+            for versions in affected.get("ranges", [])
+            if versions.get("type") == "GIT" and versions.get("repo", "").lower().removesuffix(".git") == address
+        ]
+        reports.append(osv_report(advisory, ranges))
+    return reports
+
+
+def osv_query(url: str, query: Table) -> list[Table]:
     found = []
     while True:
         answer, _ = fetch(f"{url.rstrip('/')}/v1/query", query)
         found += answer.get("vulns", [])
         if not answer.get("next_page_token"):
             break
-        query["page_token"] = answer["next_page_token"]
-    reports = []
-    for advisory in found:
-        if advisory.get("withdrawn"):
-            continue
-        fixes = {
-            event["fixed"]
-            for affected in advisory.get("affected", [])
-            if affected.get("package", {}).get("name", "").lower() == name.lower()
-            for versions in affected.get("ranges", [])
-            if versions.get("type") != "GIT"
-            for event in versions.get("events", [])
-            if "fixed" in event
-        }
-        reports.append(
-            report(
-                advisory["id"],
-                advisory.get("aliases"),
-                True,
-                fixes,
-                advisory.get("summary"),
-                (advisory.get("database_specific") or {}).get("severity"),
-                advisory.get("modified"),
-            )
-        )
-    return reports
+        query = query | {"page_token": answer["next_page_token"]}
+    return [advisory for advisory in found if not advisory.get("withdrawn")]
+
+
+def osv_report(advisory: Table, ranges: list[Table]) -> Table:
+    return report(
+        advisory["id"],
+        advisory.get("aliases"),
+        True,
+        {event["fixed"] for versions in ranges for event in versions.get("events", []) if "fixed" in event},
+        advisory.get("summary"),
+        (advisory.get("database_specific") or {}).get("severity"),
+        advisory.get("modified"),
+    )
+
+
+def commit_of(repository: str, version: str) -> str:
+    """The commit itself, or the one its tag points to: 1.9.6 may be tagged v1.9.6."""
+    if re.fullmatch(r"[0-9a-f]{40}", version):
+        return version
+    problem = ""
+    for tag in (version, f"v{version}") if version[0].isdigit() else (version,):
+        try:
+            return fetch(f"{GITHUB_API}repos/{repository}/commits/refs/tags/{urllib.parse.quote(tag)}")[0]["sha"]
+        except (OSError, ValueError) as error:
+            problem = str(error)
+    raise OSError(f"no commit found for {version}: {problem}. Ask with the commit as the version")
 
 
 def feed_reports(repository: str, name: str, version: str) -> tuple[list[Table], set[str]]:
     """What a project's own feed (its GitHub Security tab) says about this version, and which packages it names."""
     reports, named = [], set()
+    # A github: package is the repository itself, and its advisories name it in many ways, or not at all
+    whole = name.lower() == repository.lower()
+    names = {name.lower(), *(["", name.lower().split("/")[-1]] if whole else [])}
     for advisory in feed(repository):
         packages = [(item.get("package") or {}, item) for item in advisory.get("vulnerabilities") or []]
         named |= {package.get("name") for package, _ in packages if package.get("name")}
-        ours = [item for package, item in packages if (package.get("name") or "").lower() == name.lower()]
+        ours = [item for package, item in packages if (package.get("name") or "").lower() in names]
+        if whole:
+            ours = ours or [item for _, item in packages] or [{}]  # {}: no version named, so nobody can tell
+            named.add(name)
         if not ours or advisory.get("withdrawn_at"):
             continue
-        ranges = [item.get("vulnerable_version_range") or "" for item in ours]
-        affected = together([in_range(version, each) for each in ranges], all_of=False)
+        ranges = [(item.get("vulnerable_version_range") or "", item.get("patched_versions") or "") for item in ours]
+        affected = together([is_affected(version, spec, patched) for spec, patched in ranges], all_of=False)
         fixes = {item["patched_versions"] for item in ours if item.get("patched_versions")}
         reports.append(
             report(
@@ -547,6 +607,19 @@ def report_advisories(key: str, version: str, facts: Table, config: Table, accep
         except (OSError, ValueError) as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
+    for url in config["osv_urls"] if ecosystem == "github" else []:
+        source = urllib.parse.urlsplit(url).netloc
+        try:
+            commit = commit_of(name, version)
+            reports = osv_commit_reports(url, name, commit)
+        except (OSError, ValueError) as error:
+            failed = True
+            notes.append(f"{source}: no answer ({error})")
+            continue
+        if reports:
+            answers[source] = reports
+        else:  # it says the same about a commit it has never seen, so this isn't "clean"
+            notes.append(f"{source}: lists nothing for commit {commit[:12]}, and may not know this repository")
     for repository in repositories:
         source = f"github.com/{repository}"
         try:
@@ -590,7 +663,7 @@ def report_advisories(key: str, version: str, facts: Table, config: Table, accep
 
 
 def says(each: Table) -> str:
-    verdict = {True: "affected", False: "NOT affected", None: "can't compare its range"}[each["affected"]]
+    verdict = {True: "affected", False: "NOT affected", None: "can't tell from its range and fix"}[each["affected"]]
     return f"{each['id']} {verdict}, {each['details']}"
 
 
@@ -1807,7 +1880,7 @@ def is_readable(spec: typing.Any) -> bool:
         return False
     if not re.match(r"[\[(~^<>=!]", spec):
         return True
-    return all(number(version) for _, version in bounds(spec) or [("", "unreadable")])
+    return all(number(version) or build_tag(version) for _, version in bounds(spec) or [("", "unreadable")])
 
 
 def lint_approved(project: Path, key: str) -> list[str]:
