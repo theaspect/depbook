@@ -24,6 +24,7 @@ file**. Everything else here, such as tests, specs and CI, is for development an
 | `depbook.py` | The tool, in sections marked `# ---` |
 | `SKILL.md` | Every command, option and setting. A test fails when one is missing |
 | `release.py` | Builds the wheel and publishes it; also pip's build backend |
+| `scripts/` | The check for private words, and the git hooks that run it |
 | `tests/` | One file per topic. `support.py` has the made-up project and the canned answers |
 | `requirements-dev.txt` | The linters, pinned by hash |
 | `.depbook/` | depbook's own book, for its development tools |
@@ -38,10 +39,11 @@ python depbook.py lint                # this repository's own book
 python depbook.py audit
 python release.py                     # only builds dist/*.whl
 
+git config core.hooksPath scripts/hooks  # once per clone, see Rules
 python -m venv .venv                  # once; then the tools, pinned by hash
 .venv/Scripts/python -m pip install --require-hashes --no-deps --only-binary :all: -r requirements-dev.txt
 .venv/Scripts/ruff check && .venv/Scripts/ruff format --check
-.venv/Scripts/ty check depbook.py release.py
+.venv/Scripts/ty check depbook.py release.py scripts/privacy_scan.py
 .venv/Scripts/python -m coverage run -m unittest && .venv/Scripts/python -m coverage report
 ```
 
@@ -60,7 +62,9 @@ another version of ruff formats differently.
   or a registry, run `advisories` or `check` on a real package: canned answers repeat what we believe about the service.
   What it showed goes to [30-SOURCES](specs/30-SOURCES.md).
 - **This repository is public.** No names of private projects, people, tickets or paths of this machine, in code, tests,
-  specs or `.depbook/`.
+  specs or `.depbook/`. The hooks look for them before each commit and push, by a list outside the repository
+  (`scripts/privacy_scan.py`). A hit is a leak until judged: fix it, or ask the user whether it is harmless. Never
+  `--no-verify`, and never write the found word into the repository.
 - **Never guess at an unclear or incomplete spec:** stop, ask with a concrete example, update the spec, then build. A guess
   builds the wrong thing, and the next session needs the answer too.
 - **Log a decision** in [20-DECISIONS](specs/20-DECISIONS.md), with its *Why* and the rejected alternative.
@@ -77,3 +81,8 @@ package is not approved: don't install it.
 Raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, which a test compares. The user commits, pushes and
 tags ([README](../README.md#develop)). A tag publishes to PyPI after their approval on GitHub. PyPI never takes the same
 version twice.
+
+## Deliberate Differences
+
+- **The settings are described in `SKILL.md`, not in `docs/`:** a project gets only the skill, and the agent there needs
+  them. A second table would drift apart.

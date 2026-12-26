@@ -51,7 +51,9 @@ python .claude/skills/depbook/depbook.py advisories --used # every version in us
 ```
 
 Run `lint` and `audit` on each pull request. Run `advisories --used` and `stale` on a schedule: a new advisory shouldn't
-fail somebody's unrelated change.
+fail somebody's unrelated change. The skill has a
+[workflow for that](https://github.com/theaspect/depbook/blob/main/SKILL.md#on-a-schedule), so you can ask your agent to
+set it up.
 
 They read npm, Python, Gradle and GitHub Actions.
 
@@ -63,7 +65,8 @@ plugins, the build files and `buildSrc`, with all the rights of whoever started 
 - the Gradle distribution has a checksum, and `gradle-wrapper.jar` is the one Gradle published.
 
 It passes on no tokens from the environment and leaves no daemon behind. It can't protect you from code in the project
-itself, so:
+itself, nor hide files from it, so:
+- **Keep tokens out of `~/.gradle/gradle.properties`:** Gradle gives them to every build it runs, with or without depbook.
 - **Pull requests from strangers:** use `--no-gradle`, or a job on a throwaway machine, on `pull_request` and never on
   `pull_request_target`, with `permissions: {}`, no secrets, and no cache that other jobs restore.
 - **On your own machine:** review a branch before you run `audit` on it, or use `--no-gradle`. Opening it in an IDE runs

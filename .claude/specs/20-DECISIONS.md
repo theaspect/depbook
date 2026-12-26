@@ -2,6 +2,19 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D019 — Git hooks look for private words (2026-12-26)
+
+They check the added lines, file names, messages and addresses of each commit, and all of them again at a push. The list of
+words is outside the repository. Without the list they stop everything.
+*Why:* what a public repository showed once can't be taken back. Rejected: a check in CI, which comes after the push and
+would need the list there; the list in the repository, which would publish it.
+
+## D018 — The skill proposes a weekly check, where "can't tell" only warns (2026-12-26)
+
+The agent offers the workflow to a project that has none. Exit 1 fails it, exit 2 leaves a warning on the run.
+*Why:* a project with `actions/checkout` alone gets exit 2 every week, as nobody publishes its advisories, and a run that
+is always red is ignored. Rejected: `install` writing the file, since a workflow is the project's to decide.
+
 ## D017 — An empty answer is clean only for a version that exists (2026-12-26)
 
 When OSV lists nothing, `advisories` and `check` ask the registry whether it has that version, else exit 2.
@@ -54,7 +67,8 @@ Before a run: a distribution checksum, and a wrapper jar that matches Gradle's p
 environment variables, no daemon, strict dependency verification.
 *Why:* approving plugins (D004) says nothing about the wrapper, which runs first and is binary, nor about what a plugin
 could steal. Rejected: a list of variables to hide, since nobody knows every secret's name; a container started by
-depbook, which would need Docker everywhere. Code in the project itself stays the user's risk, and the documents say so.
+depbook, which would need Docker everywhere; a Gradle home of its own, to hide the tokens in
+`~/.gradle/gradle.properties`, since build code can open that file by its path. Code in the project itself stays the user's risk, and the documents say so.
 
 ## D009 — The repository has tests, specs and CI, a project gets one script (2026-12-26)
 

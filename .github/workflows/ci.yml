@@ -36,7 +36,7 @@ jobs:
           .venv/bin/ruff check --output-format github
           .venv/bin/ruff format --check
       - name: ty
-        run: .venv/bin/ty check depbook.py release.py
+        run: .venv/bin/ty check depbook.py release.py scripts/privacy_scan.py
       - name: Tests, with coverage
         run: |
           .venv/bin/python -m coverage run -m unittest
