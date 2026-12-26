@@ -115,6 +115,17 @@ class Check(ProjectTest):
         ]:
             self.assertIs(depbook.is_affected(version, spec, patched), expected, f"{version}, {spec}, {patched}")
 
+    def test_a_version_no_registry_has_is_not_clean(self):
+        self.assertEqual(self.run_command("advisories", "npm:a@1.4.1")[0], depbook.OK)
+        del self.sources["registry.npmjs.org"]
+        for package in ("npm:a@1.4.1", "pypi:a@1.4.1", "maven:g:a@1.4.1"):  # OSV answers with nothing to each
+            code, output = self.run_command("advisories", package)
+            self.assertEqual(code, depbook.UNSURE, output)
+            self.assertIn("no registry has 1.4.1", output)
+        self.sources["mirror"] = {}
+        self.run_command("config", "maven_urls=https://repo1.maven.org/maven2", "maven_urls=https://mirror")
+        self.assertEqual(self.run_command("advisories", "maven:g:a@1.4.1")[0], depbook.OK)
+
     def test_osv_is_asked_by_commit(self):
         self.sources["https://api.osv.dev"] = [osv_advisory("CVE-1")]
         for version, commit in {"1.4.1": "c" * 40, "d" * 40: "d" * 40}.items():

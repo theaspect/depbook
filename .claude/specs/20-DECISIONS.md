@@ -1,6 +1,19 @@
 # Decisions
 
-Newest on top. Each has a *Why* that names the rejected alternative.
+Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
+
+## D017 — An empty answer is clean only for a version that exists (2026-12-26)
+
+When OSV lists nothing, `advisories` and `check` ask the registry whether it has that version, else exit 2.
+`advisories --used` doesn't: those versions come from lock files and Gradle, so somebody has installed them.
+*Why:* OSV answers a misspelled name like a clean one. Rejected: asking for each version in use, which is hundreds of
+requests for a typo that can't be there.
+
+## D016 — Advisories are checked weekly, not on a push (2026-12-26)
+
+`scheduled.yml` runs `advisories --used` and `stale` on depbook's own tools.
+*Why:* it is what the README tells other projects to do. Rejected: a step in `ci.yml`, since a new advisory would fail
+somebody's unrelated change.
 
 ## D015 — OSV is asked by commit about `github:` packages (2026-12-26)
 
@@ -10,17 +23,17 @@ clean one alike. Rejected: only for versions that are commits, since most are pi
 
 ## D014 — In its own feed, every advisory is about a `github:` package (2026-12-26)
 
+Whatever package it names, or none, it counts. When it lists several, only the lines that name ours or none do.
 *Why:* maintainers type the package's name by hand. Of llama.cpp's 13 advisories one names `ggml-org/llama.cpp`, the
 others `llama.cpp` or nothing, and they were skipped without a word. Rejected: also accepting the short name only, since
 the empty ones would still be missed; counting every line of an advisory that names ours, since the others are forks.
 
 ## D013 — A range that ends before its fix is "can't tell" (2026-12-26)
 
-In a project's own feed, a version past the end of the range but older than every fix gives exit 2.
+In a project's own feed, a version past the end of the range but older than every fix gives exit 2. A range without an
+end, such as `>= 1.0` or "All versions before patch", ends at its fix.
 *Why:* llama.cpp's GHSA-96jg-mvhq-q7q7 says `< b7437` and names the fix `b7824`, so b7500 would have passed as clean.
 Rejected: trusting the range alone, and calling such a version affected, since the fix may be the wrong one.
-
-A range without an end, such as `>= 1.0` or "All versions before patch", ends at its fix.
 
 ## D012 — ruff, ty and coverage for development (2026-12-26)
 
@@ -58,17 +71,20 @@ since `update` reads the files as they are on GitHub, and a generated file would
 ## D007 — Warnings compare a release with the one before it (2026-12-26)
 
 An install script, a publisher or missing provenance counts only when it is new.
-*Why:* plenty of good packages have an install script or no provenance. Warning about each would teach people to accept
-without reading.
+*Why:* plenty of good packages have an install script or no provenance. Rejected: warning about each, which would teach
+people to accept without reading.
 
 ## D006 — `advisories --used` asks about all that comes along (2026-12-26)
 
-*Why:* Dependabot alone proved unreliable, and most of what a project runs is what its packages bring.
+The versions come from the lock files and from Gradle.
+*Why:* most of what a project runs is what its packages bring. Rejected: leaving it to Dependabot, which proved
+unreliable.
 
 ## D005 — Only what is declared needs a decision (2026-12-26)
 
 What comes along is reported only when it is rejected here.
-*Why:* hundreds of decisions nobody reads are worth nothing. Its advisories are covered by D006.
+*Why:* nobody reads hundreds of decisions. Rejected: a decision for everything that comes along. Its advisories
+are covered by D006.
 
 ## D004 — Gradle runs only when its plugins are approved (2026-12-26)
 
@@ -89,4 +105,6 @@ A source that fails, a file that can't be read or an unknown version gives exit 
 
 ## D001 — One file, standard library only (2026-12-26)
 
-*Why:* a tool that guards against supply-chain attacks shouldn't bring a supply chain of its own.
+The tool is `depbook.py`, and it imports nothing else.
+*Why:* a tool that guards against supply-chain attacks shouldn't bring a supply chain of its own. Rejected: a package of
+modules, see D009.

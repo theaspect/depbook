@@ -185,6 +185,8 @@ How to read the answer:
   without an end ends at its fix.
 - **"No answer", "publishes no advisories there" and "name other packages" aren't clean.** For the last, ask about the
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
+- **"No registry has ..." isn't clean:** OSV says "none" about a misspelled name too. A package from a private registry
+  gets it as well: OSV can't know it.
 - Set `GITHUB_TOKEN` if GitHub refuses: without one it allows 60 calls an hour.
 
 ## Refreshing

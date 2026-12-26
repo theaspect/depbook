@@ -35,7 +35,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.2.1"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.2.2"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -594,9 +594,34 @@ def feeds_of(key: str, facts: Table) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(repositories)), pages
 
 
-def report_advisories(key: str, version: str, facts: Table, config: Table, accepted: Iterable[str] = ()) -> int:
+def why_unknown(key: str, version: str, config: Table) -> str:
+    """Why we can't say that this version exists, or nothing when its registry has it."""
+    ecosystem, name = key.split("/", 1)
+    quoted = urllib.parse.quote(version, safe="")
+    if ecosystem == "npm":
+        urls = [f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}/{quoted}"]
+    elif ecosystem == "pypi":
+        urls = [f"https://pypi.org/pypi/{name}/{quoted}/json"]
+    elif ecosystem == "maven":
+        urls = [f"{url.rstrip('/')}/{pom_path(name, version)}" for url in config["maven_urls"]]
+    else:
+        return f"depbook knows no registry of {ecosystem}, so nobody checked that {version} exists"
+    problems = []
+    for url in urls:
+        try:
+            fetch(url, head=True)
+        except OSError as error:
+            problems.append(f"{urllib.parse.urlsplit(url).netloc}: {error}")
+            continue
+        return ""
+    return f"no registry has {version}, or none answered ({'; '.join(problems)}). Check the name and the version"
+
+
+def report_advisories(
+    key: str, version: str, facts: Table, config: Table, accepted: Iterable[str] = (), exists: bool = False
+) -> int:
     """Asks every source and prints what each says. NO when any lists an advisory that isn't accepted, else UNSURE when
-    a source failed, couldn't be compared, or none could answer."""
+    a source failed, couldn't be compared, or none could answer. exists: we already know that this version does."""
     ecosystem, name = key.split("/")[0], name_of(key)
     repositories, pages = feeds_of(key, facts)
     answers, notes, failed = {}, [], False  # answers: source -> its reports
@@ -607,6 +632,10 @@ def report_advisories(key: str, version: str, facts: Table, config: Table, accep
         except (OSError, ValueError) as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
+    if not exists and answers and not any(answers.values()):  # OSV says the same about a misspelled name
+        unknown = why_unknown(key, version, config)
+        failed = failed or bool(unknown)
+        notes += [unknown] if unknown else []
     for url in config["osv_urls"] if ecosystem == "github" else []:
         source = urllib.parse.urlsplit(url).netloc
         try:
@@ -704,9 +733,7 @@ def look_up_release(key: str, version: str, config: Table) -> Release:
             version,
         )
     if ecosystem == "maven":
-        group, artifact = name.split("/")
-        path = f"{group.replace('.', '/')}/{artifact}/{quoted}/{artifact}-{quoted}.pom"
-        return Release(maven_date(path, config["maven_urls"]))
+        return Release(maven_date(pom_path(name, version), config["maven_urls"]))
     if ecosystem == "github":
         repository = "/".join(name.split("/")[:2])
         return Release(moment(fetch(f"{GITHUB_API}repos/{repository}/releases/tags/{quoted}")[0].get("published_at")))
@@ -715,6 +742,12 @@ def look_up_release(key: str, version: str, config: Table) -> Release:
 
 def moment(text: str | None) -> datetime.datetime | None:
     return datetime.datetime.fromisoformat(text) if text else None
+
+
+def pom_path(name: str, version: str) -> str:
+    group, artifact = name.split("/")
+    quoted = urllib.parse.quote(version, safe="")
+    return f"{group.replace('.', '/')}/{artifact}/{quoted}/{artifact}-{quoted}.pom"
 
 
 def maven_date(path: str, urls: list[str]) -> datetime.datetime | None:
@@ -1608,7 +1641,8 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
         if (key, version) in known and (key, version) not in listed and not feeds_of(key, facts)[0]:
             quiet += 1
             continue
-        verdicts.add(report_advisories(key, version, facts, config, accepted_here(decisions.get(key, {}))))
+        accepted = accepted_here(decisions.get(key, {}))
+        verdicts.add(report_advisories(key, version, facts, config, accepted, exists=True))  # somebody installed it
     print(f"{len(releases)} versions in use. For {quiet} of them OSV had nothing, and no other source is known")
     for note in unread(usage):
         verdicts.add(UNSURE)
@@ -1697,7 +1731,7 @@ def check(options: argparse.Namespace) -> int:
         except (OSError, ValueError) as error:
             print(f"Project: no answer from github.com/{repository} ({error})")
             verdicts.add(UNSURE)
-    verdicts.add(report_advisories(key, version, facts, config, accepted))
+    verdicts.add(report_advisories(key, version, facts, config, accepted, exists=bool(release.published)))
     return worst(verdicts)
 
 
