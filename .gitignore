@@ -1,2 +1,7 @@
 __pycache__/
 dist/
+.venv/
+.coverage
+.coverage.*
+.claude/settings.local.json
+.claude/tasks/

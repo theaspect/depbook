@@ -1,0 +1,346 @@
+# Copyright 2026 theaspect
+# SPDX-License-Identifier: Apache-2.0
+"""What the project uses: audit, and advisories --used."""
+
+import hashlib
+import json
+import os
+from unittest import mock
+
+import depbook
+from tests.support import DECISION, ProjectTest, feed_advisory, osv_advisory
+
+WRAPPER = (
+    "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.9.4-bin.zip\n"
+    f"distributionSha256Sum={'0' * 64}\n"
+)
+
+
+class Usage(ProjectTest):
+    """What the project's files say, and audit's verdict on it."""
+
+    def file(self, name, text):
+        depbook.write(self.project.parent / name, text if isinstance(text, str) else json.dumps(text))
+
+    def usage(self):
+        return depbook.read_usage(self.project, depbook.load_config(self.project))
+
+    def declared(self):
+        return {(each.key, each.spec) for each in self.usage().declared}
+
+    def locked(self, ecosystem):
+        return {
+            (key, version)
+            for name, _, versions in self.usage().locks
+            if name == ecosystem
+            for key, each in versions.items()
+            for version in each
+        }
+
+    def test_package_json(self):
+        self.file(
+            "package.json",
+            {
+                "name": "app",
+                "dependencies": {"a": "^1.4.0", "@s/lib": "workspace:*", "x": "npm:real@^2"},
+                "devDependencies": {"b": "github:o/b"},
+            },
+        )
+        self.file("packages/lib/package.json", {"name": "@s/lib", "dependencies": {"app": "*"}})
+        self.file("node_modules/z/package.json", {"dependencies": {"z": "1"}})
+        self.assertEqual(self.declared(), {("npm/a", "^1.4.0"), ("npm/real", "^2"), ("npm/b", "github:o/b")})
+
+    def test_npm_lock_files(self):
+        expected = {("npm/a", "1.4.1"), ("npm/@s/b", "2.0.0")}
+        for name, text in {
+            "package-lock.json": {
+                "packages": {
+                    "": {"name": "app"},
+                    "node_modules/a": {"version": "1.4.1"},
+                    "node_modules/a/node_modules/@s/b": {"version": "2.0.0"},
+                    "node_modules/lib": {"link": True},
+                    "lib": {"version": "0"},
+                }
+            },
+            "npm-shrinkwrap.json": {
+                "dependencies": {"a": {"version": "1.4.1", "dependencies": {"@s/b": {"version": "2.0.0"}}}}
+            },
+            "yarn.lock": '# yarn lockfile v1\n\n\na@^1.4.0, a@~1.4.1:\n  version "1.4.1"\n  dependencies:\n'
+            '    "@s/b" "^2"\n\n"@s/b@^2":\n  version "2.0.0"\n',
+            "sub/yarn.lock": '__metadata:\n  version: 8\n\n"a@npm:^1.4.0":\n  version: 1.4.1\n  resolution: "a@npm:1.4.1"\n\n'
+            '"x@npm:@s/b@^2":\n  version: 2.0.0\n  resolution: "@s/b@npm:2.0.0"\n\n'
+            '"app@workspace:.":\n  version: 0.0.0-use.local\n  resolution: "app@workspace:."\n',
+            "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\npackages:\n\n  '@s/b@2.0.0':\n    resolution: {integrity: x}\n\n"
+            "  a@1.4.1:\n    engines: {node: '>=1'}\n\nsnapshots:\n\n  zzz@9.9.9(a@1.4.1):\n",
+            "old/pnpm-lock.yaml": "packages:\n\n  /@s/b/2.0.0_a@1.4.1:\n    dev: true\n\n  /a@1.4.1(x@1.0.0):\n    dev: true\n",
+        }.items():
+            self.file(name, text)
+            self.assertEqual(self.locked("npm"), expected, name)
+            (self.project.parent / name).unlink()
+
+    def test_python(self):
+        self.file(
+            "pyproject.toml",
+            """
+[project]
+name = "My_App"
+dependencies = ["A[fast]>=1.4,<2; python_version > '3'", "b", "c @ git+https://github.com/o/c"]
+optional-dependencies = { all = ["my-app[fast]"] }
+[build-system]
+requires = ["hatchling==1.27.0"]
+[dependency-groups]
+dev = ["ruff", { include-group = "docs" }]
+[tool.poetry.dependencies]
+python = "^3.12"
+d = { version = "^2.0", extras = ["x"] }
+""",
+        )
+        self.assertEqual(
+            self.declared(),
+            {
+                ("pypi/a", ">=1.4,<2"),
+                ("pypi/b", None),
+                ("pypi/c", "git+https://github.com/o/c"),
+                ("pypi/hatchling", "==1.27.0"),
+                ("pypi/ruff", None),
+                ("pypi/d", "^2.0"),
+            },
+        )
+        self.file(
+            "uv.lock",
+            '[[package]]\nname = "my-app"\nversion = "1"\nsource = { editable = "." }\n'
+            '[[package]]\nname = "a"\nversion = "1.4.1"\nsource = { registry = "x" }\n',
+        )
+        self.file("pylock.toml", '[[packages]]\nname = "b"\nversion = "2"\n')
+        self.assertEqual(self.locked("pypi"), {("pypi/a", "1.4.1"), ("pypi/b", "2")})
+
+    def test_requirements(self):
+        self.file("requirements-dev.txt", "# tools\na==1.4.1 \\\n    --hash=sha256:00\nb==2 --hash=sha256:01  # why\n")
+        self.assertEqual(self.declared(), {("pypi/a", "==1.4.1"), ("pypi/b", "==2")})
+        self.assertEqual(self.locked("pypi"), {("pypi/a", "1.4.1"), ("pypi/b", "2")})
+        self.file("requirements-dev.txt", "-r more/base.txt\n--index-url https://x\n-e .\na==1.4.1\ngit+https://x/y\n")
+        self.file("more/base.txt", "c>=1\n")
+        usage = self.usage()
+        self.assertEqual(self.declared(), {("pypi/a", "==1.4.1"), ("pypi/c", ">=1")})
+        self.assertEqual(usage.locks, [])  # without hashes pip may bring more
+        self.assertEqual(usage.notes, ["requirements-dev.txt: not from the registry: git+https://x/y"])
+        self.file("requirements-dev.txt", "")
+        self.file("requirements.in", "a\n")
+        self.file("requirements.txt", "a==1.4.1\nz==3  # via a\n")
+        self.assertEqual(self.declared(), {("pypi/a", None)})
+        self.assertEqual(self.locked("pypi"), {("pypi/a", "1.4.1"), ("pypi/z", "3")})
+
+    def test_gradle_files(self):
+        self.file("gradle.properties", "asmVersion=9.10\n")
+        self.file(
+            "build.gradle.kts",
+            """
+plugins {
+    kotlin("jvm") version "2.5.0"
+    id("com.x.plugin") version "1.0" apply false
+    id("java-library")
+}
+val nettyVersion = "4.1.1"
+dependencies {
+    implementation("g:a:1.4.1")  // "g:commented:1"
+    /* "g:commented:2" */
+    implementation(platform("g:bom:1"))
+    "runtimeOnly"("g:from-bom")
+    implementation("io.netty:netty:$nettyVersion") { exclude(group = "g", module = "excluded") }
+    implementation("org.ow2.asm:asm:${asmVersion}")
+    implementation(project(":lib"))
+    testImplementation(kotlin("test"))
+    implementation(libs.guava)
+}
+tasks.register("all") { dependsOn("app:sub:build") }
+configurations.all { resolutionStrategy { force("g:forced:3.0") } }
+""",
+        )
+        self.file(
+            "lib/build.gradle",
+            """
+dependencies {
+    implementation 'g:groovy:1.0@jar'
+    api group: 'g', name: 'map', version: '2.0'
+}
+""",
+        )
+        self.file(
+            "gradle/libs.versions.toml",
+            '[versions]\nguava = { strictly = "33.0" }\n[libraries]\n'
+            'guava = { module = "com.google.guava:guava", version.ref = "guava" }\nshort = "g:short:1.1"\n'
+            '[plugins]\nspring = { id = "org.spring", version = "3.0" }\n',
+        )
+        self.file("gradle/wrapper/gradle-wrapper.properties", WRAPPER)
+        self.assertEqual(
+            self.declared(),
+            {
+                ("maven/org.jetbrains.kotlin/kotlin-gradle-plugin", "2.5.0"),
+                ("maven/com.x.plugin/com.x.plugin.gradle.plugin", "1.0"),
+                ("maven/g/a", "1.4.1"),
+                ("maven/g/bom", "1"),
+                ("maven/g/from-bom", None),
+                ("maven/io.netty/netty", "4.1.1"),
+                ("maven/org.ow2.asm/asm", "9.10"),
+                ("maven/org.jetbrains.kotlin/kotlin-test", None),
+                ("maven/g/forced", "3.0"),
+                ("maven/g/groovy", "1.0"),
+                ("maven/g/map", "2.0"),
+                ("maven/com.google.guava/guava", "33.0"),
+                ("maven/g/short", "1.1"),
+                ("maven/org.spring/org.spring.gradle.plugin", "3.0"),
+                ("generic/gradle", "9.9.4"),
+            },
+        )
+        self.assertEqual(self.usage().gradle_blocked, [])
+
+    def gradle_project(self, dependency="g:a", versions="~1.4.0"):
+        self.file("settings.gradle.kts", "")
+        self.file("build.gradle.kts", f'dependencies {{ implementation("{dependency}") }}')
+        self.file("gradle/wrapper/gradle-wrapper.properties", WRAPPER)
+        self.file("gradle/wrapper/gradle-wrapper.jar", "jar")
+        self.sources["gradle-9.9.4-wrapper.jar.sha256"] = hashlib.sha256(b"jar").hexdigest()
+        self.decide(DECISION.replace("~1.4.0", "9.9.4"), "generic/gradle")
+        self.decide(DECISION.replace("~1.4.0", versions), "maven/g/a")
+
+    def gradle_says(self, *found):
+        patch = mock.patch.object(depbook, "run_gradle", return_value=[("build", str(self.project.parent), ""), *found])
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def test_gradle_says_the_version_that_counts(self):
+        self.gradle_project()
+        run = self.gradle_says(("library", "g:a", "1.4.1"), ("plugin", "g:deep", "1"), ("direct", "g:a", ""))
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.OK, output)
+        self.assertIn("2 declared, 1 more come with them", output)
+        run.return_value[1] = ("library", "g:a", "1.6.0")  # raised by a conflict
+        self.assertIn("maven/g/a@1.6.0: Not approved", self.run_command("audit")[1])
+        run.return_value.append(("unresolved", "g:gone:1", "runtimeClasspath"))
+        self.assertIn("UNSURE Gradle couldn't resolve g:gone:1", self.run_command("audit")[1])
+        self.decide(DECISION.replace("approved", "rejected"), "maven/g/deep")
+        self.assertIn("maven/g/deep: Rejected here, but another package brings it in", self.run_command("audit")[1])
+
+    def test_gradle_does_not_run_before_its_plugins_are_approved(self):
+        run = self.gradle_says(("library", "g:a", "1.4.1"))
+        for text in (
+            'id("com.evil") version "1"',
+            'id("com.evil") version property("x")',
+            'apply(from = "https://evil/x")',
+        ):
+            self.gradle_project()
+            self.file("build.gradle.kts", text)
+            code, output = self.run_command("audit")
+            self.assertNotEqual(code, depbook.OK, text)
+            self.assertIn("Gradle was not run", output, text)
+            self.run_command("advisories", "--used")
+        run.assert_not_called()
+        self.run_command("audit", "--run-gradle", "--offline")
+        run.assert_called_once_with(self.project.parent, True, [])
+
+    def test_gradle_does_not_run_from_a_wrapper_nobody_can_trust(self):
+        run = self.gradle_says(("library", "g:a", "1.4.1"))
+        self.gradle_project()
+        self.file("gradle/wrapper/gradle-wrapper.jar", "changed")
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("is not the one of Gradle 9.9.4", output)
+        self.sources["gradle-9.9.4-wrapper.jar.sha256"] = OSError("offline")
+        self.assertIn("nobody could check gradle-wrapper.jar", self.run_command("audit")[1])
+        self.gradle_project()
+        self.file("gradle/wrapper/gradle-wrapper.properties", WRAPPER.splitlines()[0])
+        self.assertIn("no distributionSha256Sum", self.run_command("audit")[1])
+        run.assert_not_called()
+
+    def test_gradle_gets_no_secrets(self):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "secret", "JAVA_HOME": "jdk", "REPO_PASSWORD": "needed"}):
+            given = depbook.gradle_environment(["repo_password"])
+        self.assertEqual(
+            (given.get("GITHUB_TOKEN"), given["JAVA_HOME"], given["REPO_PASSWORD"]), (None, "jdk", "needed")
+        )
+        self.assertIn("PATH", {name.upper() for name in given})
+
+    def test_without_gradle_the_unknown_versions_are_named(self):
+        self.gradle_project()
+        run = self.gradle_says()
+        code, output = self.run_command("audit", "--no-gradle")
+        self.assertEqual(code, depbook.OK)
+        self.assertIn("Only Gradle knows the versions of: maven/g/a", output)
+        run.assert_not_called()
+
+    def test_a_gradle_that_fails_is_not_clean(self):
+        self.gradle_project()
+        self.gradle_says().side_effect = depbook.DepbookError("Gradle failed")
+        self.assertEqual(self.run_command("audit")[0], depbook.UNSURE)
+
+    def test_audit_goes_by_the_lock_file(self):
+        self.decide()
+        self.file("package.json", {"dependencies": {"a": "^1.4.0"}})
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("no lock file says which version it is", output)
+        self.file(
+            "package-lock.json",
+            {
+                "packages": {
+                    "node_modules/a": {"version": "1.4.2"},
+                    "node_modules/b/node_modules/a": {"version": "0.9.0"},  # b's own
+                    "node_modules/b": {"version": "3.0.0"},
+                }
+            },
+        )
+        self.assertEqual(self.run_command("audit"), (depbook.OK, "1 declared, 1 more come with them\n"))
+        self.file("package-lock.json", {"packages": {"node_modules/a": {"version": "1.5.0"}}})
+        self.assertIn(
+            "NO     npm/a@1.5.0: Not approved: 1.5.0 is outside ~1.4.0 (package.json)", self.run_command("audit")[1]
+        )
+
+    def test_audit_ignores_what_it_is_told_to_and_says_what_is_unused(self):
+        self.decide(name="npm/unused")
+        self.file("package-lock.json", {"packages": {}})
+        self.file("test/fixtures/package.json", {"dependencies": {"evil": "1.0.0"}})
+        self.assertEqual(self.run_command("audit")[0], depbook.NO)
+        self.run_command("config", "audit_ignore=test/fixtures")
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.OK)
+        self.assertIn("nothing here uses it: npm/unused", output)
+
+    def test_what_cannot_be_read_is_not_clean(self):
+        for name, text in {"package.json": "{", "Pipfile": "", "setup.py": "setup(install_requires=['a'])"}.items():
+            self.file(name, text)
+            code, output = self.run_command("audit")
+            self.assertEqual(code, depbook.UNSURE, name)
+            self.assertIn(name, output)
+            (self.project.parent / name).unlink()
+
+    def test_actions_are_pinned_by_commit(self):
+        commit = "a" * 40
+        self.decide(DECISION.replace("~1.4.0", f'v1", "{commit}'), "github/o/a")
+        self.file(".github/workflows/ci.yml", f"steps:\n  - uses: ./local\n  - uses: o/a/sub@{commit}  # v1.4.1\n")
+        self.assertEqual(self.run_command("audit")[0], depbook.OK)
+        self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1.6", name="o/a")]
+        code, output = self.run_command("advisories", "--used")  # by the version in the comment
+        self.assertEqual(code, depbook.NO)
+        self.assertIn("github/o/a@1.4.1: 1", output.replace("@v", "@"))
+        self.file(".github/workflows/ci.yml", "steps:\n  - uses: o/a@v1\n")
+        self.assertIn("Not pinned", self.run_command("audit")[1])
+        self.run_command("config", "pin_actions=false")
+        self.assertEqual(self.run_command("audit")[0], depbook.OK)
+
+    def test_advisories_on_everything_in_use(self):
+        self.decide()
+        self.file("package.json", {"dependencies": {"b": "^3.0.0"}})
+        self.file(
+            "package-lock.json",
+            {"packages": {"node_modules/b": {"version": "3.0.0"}, "node_modules/a": {"version": "1.4.1"}}},
+        )
+        self.assertEqual(self.run_command("advisories", "--used")[0], depbook.OK)
+        self.sources["https://api.osv.dev"] = [osv_advisory("GHSA-1")]
+        code, output = self.run_command("advisories", "--used")
+        self.assertEqual(code, depbook.NO)
+        self.assertIn("npm/a@1.4.1: 1 (asked", output)
+        self.assertNotIn("npm/b", output)
+        self.run_command("accept", "npm:a", "GHSA-1", "never called")
+        self.assertEqual(self.run_command("advisories", "--used")[0], depbook.OK)
+        self.sources["https://api.osv.dev"] = OSError("offline")
+        self.assertEqual(self.run_command("advisories", "--used")[0], depbook.UNSURE)

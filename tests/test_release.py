@@ -1,6 +1,7 @@
 # Copyright 2026 theaspect
 # SPDX-License-Identifier: Apache-2.0
-"""Run: python -m unittest. No test touches the network."""
+"""The wheel and its way to PyPI."""
+
 import io
 import json
 import os
@@ -10,19 +11,23 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import depbook
 import release
 
-CI = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://github.example/id?v=1", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner",
-      "GITHUB_REF_NAME": f"v{release.VERSION}"}
+CI = {
+    "ACTIONS_ID_TOKEN_REQUEST_URL": "https://github.example/id?v=1",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner",
+    "GITHUB_REF_NAME": f"v{release.VERSION}",
+}
 
 
 class Release(unittest.TestCase):
     def test_the_wheel_has_what_install_copies(self):
-        with tempfile.TemporaryDirectory() as folder:
-            with zipfile.ZipFile(Path(folder) / release.build_wheel(folder)) as wheel:
-                names = wheel.namelist()
-        for name in ("depbook/depbook.py", "depbook/SKILL.md", "depbook/LICENSE"):
-            self.assertIn(name, names)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with zipfile.ZipFile(Path(folder.name) / release.build_wheel(folder.name)) as wheel:
+            names = {name for name in wheel.namelist() if ".dist-info/" not in name}
+        self.assertEqual(names, {"depbook/__init__.py", *(f"depbook/{name}" for name in depbook.TOOL)})
 
     def test_ci_swaps_its_identity_for_a_token(self):
         asked = []
@@ -42,7 +47,3 @@ class Release(unittest.TestCase):
     def test_ci_refuses_a_tag_of_another_version(self):
         with mock.patch.dict(os.environ, CI | {"GITHUB_REF_NAME": "v99"}), self.assertRaises(SystemExit):
             release.find_token()
-
-
-if __name__ == "__main__":
-    unittest.main()

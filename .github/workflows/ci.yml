@@ -1,0 +1,68 @@
+# Tests every push and pull request, on the oldest Python depbook supports and on the machines' own.
+# No actions, as in publish.yml: each would be third-party code.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Development tools, pinned by hash
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check --require-hashes --no-deps --only-binary :all: -r requirements-dev.txt
+      - name: ruff
+        run: |
+          .venv/bin/ruff check --output-format github
+          .venv/bin/ruff format --check
+      - name: ty
+        run: .venv/bin/ty check depbook.py release.py
+      - name: Tests, with coverage
+        run: |
+          .venv/bin/python -m coverage run -m unittest
+          .venv/bin/python -m coverage report
+
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: python3.11 }
+          - { os: ubuntu-24.04, python: python3 }
+          - { os: windows-2025, python: python }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - name: Find Python
+        run: |
+          if [ "${{ matrix.python }}" = python3.11 ]; then  # the image keeps older ones beside its own
+            ls -d /opt/hostedtoolcache/Python/3.11.*/x64/bin >> "$GITHUB_PATH"
+          fi
+      - name: Test
+        run: |
+          ${{ matrix.python }} --version
+          ${{ matrix.python }} -m unittest
+      - name: Check depbook's own book, and that all it uses is approved
+        run: |
+          ${{ matrix.python }} depbook.py lint
+          ${{ matrix.python }} depbook.py audit
+      - name: Build the wheel
+        run: ${{ matrix.python }} release.py

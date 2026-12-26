@@ -19,3 +19,30 @@ depbook = "depbook.depbook:run"
 requires = []  # release.py is the backend: nothing is downloaded to build
 build-backend = "release"
 backend-path = ["."]
+
+# Development only, from requirements-dev.txt
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, today's idioms, likely bugs, simpler forms, annotations
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "ANN"]
+ignore = [
+    "E501",    # long lines are the formatter's business, and it leaves strings and comments alone
+    "SIM108",  # an if/else with a comment on each branch reads better than one long conditional expression
+    "ANN401",  # Any: what TOML and JSON hold
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["ANN"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.coverage.run]
+branch = true
+source = ["depbook", "release"]

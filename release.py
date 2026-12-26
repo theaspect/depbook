@@ -8,6 +8,7 @@
 
 It is also the build backend pyproject.toml names, so `pip install .` works without downloading a build tool.
 """
+
 import base64
 import email
 import getpass
@@ -17,6 +18,7 @@ import os
 import subprocess
 import sys
 import tomllib
+import typing
 import urllib.error
 import urllib.request
 import uuid
@@ -31,20 +33,27 @@ UPLOAD = "https://upload.pypi.org/legacy/"
 MINT = "https://pypi.org/_/oidc/mint-token"
 
 
-def text_of(name):
+def text_of(name: str) -> str:
     return (ROOT / name).read_text(encoding="utf-8")  # universal newlines, so every checkout builds the same bytes
 
 
-def metadata():
-    lines = ["Metadata-Version: 2.4", f"Name: {NAME}", f"Version: {VERSION}", f"Summary: {PROJECT['description']}",
-             f"License-Expression: {PROJECT['license']}", "License-File: LICENSE",
-             f"Requires-Python: {PROJECT['requires-python']}", f"Keywords: {','.join(PROJECT['keywords'])}",
-             *(f"Project-URL: {label}, {url}" for label, url in PROJECT["urls"].items()),
-             "Description-Content-Type: text/markdown"]
+def metadata() -> str:
+    lines = [
+        "Metadata-Version: 2.4",
+        f"Name: {NAME}",
+        f"Version: {VERSION}",
+        f"Summary: {PROJECT['description']}",
+        f"License-Expression: {PROJECT['license']}",
+        "License-File: LICENSE",
+        f"Requires-Python: {PROJECT['requires-python']}",
+        f"Keywords: {','.join(PROJECT['keywords'])}",
+        *(f"Project-URL: {label}, {url}" for label, url in PROJECT["urls"].items()),
+        "Description-Content-Type: text/markdown",
+    ]
     return "\n".join(lines) + "\n\n" + text_of(PROJECT["readme"])
 
 
-def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+def build_wheel(wheel_directory: str | Path, config_settings: object = None, metadata_directory: object = None) -> str:
     """The build backend's one required hook (PEP 517)."""
     scripts = "".join(f"{command} = {target}\n" for command, target in PROJECT["scripts"].items())
     files = {
@@ -73,22 +82,32 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     return wheel.name
 
 
-def form(wheel):
+def form(wheel: Path) -> tuple[bytes, str]:
     """What PyPI's upload wants: the metadata as fields, then the file."""
     known = email.message_from_string(metadata())
-    fields = [(":action", "file_upload"), ("protocol_version", "1"), ("filetype", "bdist_wheel"), ("pyversion", "py3"),
-              ("sha256_digest", hashlib.sha256(wheel.read_bytes()).hexdigest()), ("description", known.get_payload())]
+    fields = [
+        (":action", "file_upload"),
+        ("protocol_version", "1"),
+        ("filetype", "bdist_wheel"),
+        ("pyversion", "py3"),
+        ("sha256_digest", hashlib.sha256(wheel.read_bytes()).hexdigest()),
+        ("description", known.get_payload()),
+    ]
     fields += [(name.lower().replace("-", "_"), value) for name, value in known.items() if name != "Project-URL"]
-    fields += [("project_urls", value) for value in known.get_all("Project-URL")]
+    fields += [("project_urls", value) for value in known.get_all("Project-URL", [])]
     boundary = uuid.uuid4().hex
-    body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
-                    for name, value in fields)
-    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="content"; filename="{wheel.name}"\r\n'
-             "Content-Type: application/octet-stream\r\n\r\n").encode() + wheel.read_bytes()
+    body = b"".join(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+        for name, value in fields
+    )
+    body += (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="content"; filename="{wheel.name}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode() + wheel.read_bytes()
     return body + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
 
 
-def find_token():
+def find_token() -> str:
     """In CI, a token for the next few minutes: GitHub says which workflow this is, and PyPI trusts that one."""
     url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
     if not url:
@@ -102,7 +121,7 @@ def find_token():
     return ask(urllib.request.Request(MINT, body, {"Content-Type": "application/json"}))["token"]
 
 
-def ask(request):
+def ask(request: urllib.request.Request) -> typing.Any:
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
@@ -110,15 +129,16 @@ def ask(request):
         sys.exit(f"No token: {error.code} {error.reason}\n{error.read().decode(errors='replace')[:1000]}")
 
 
-def publish(wheel):
+def publish(wheel: Path) -> None:
     changed = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True)
     if changed.stdout:
         sys.exit("Commit first: a release is a commit, and PyPI never takes the same version twice")
     token = find_token()
     body, content_type = form(wheel)
     credentials = base64.b64encode(f"__token__:{token.strip()}".encode()).decode()
-    request = urllib.request.Request(UPLOAD, body, {"Content-Type": content_type,
-                                                    "Authorization": f"Basic {credentials}"})
+    request = urllib.request.Request(
+        UPLOAD, body, {"Content-Type": content_type, "Authorization": f"Basic {credentials}"}
+    )
     try:
         with urllib.request.urlopen(request, timeout=60):
             print(f"Published https://pypi.org/project/{NAME}/{VERSION}/")
@@ -126,7 +146,7 @@ def publish(wheel):
         sys.exit(f"PyPI refused: {error.code} {error.reason}\n{error.read().decode(errors='replace')[:1000]}")
 
 
-def main():
+def main() -> None:
     if sys.argv[1:] not in ([], ["--publish"]):
         sys.exit(__doc__)
     folder = ROOT / "dist"
