@@ -57,7 +57,14 @@ It overwrites local edits to the copy: change the tool in this repository instea
 
 `python -m unittest`
 
-`python release.py` builds the wheel, `--publish` uploads it to PyPI.
+To release, raise `version` in `pyproject.toml`, commit and push, then push its tag:
+
+```bash
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+GitHub tests it and waits for the owner's approval, then publishes it on PyPI. `python release.py` only builds the wheel.
 
 ## License
 

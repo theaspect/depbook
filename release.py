@@ -3,7 +3,8 @@
 """Builds depbook's wheel and publishes it on PyPI, with the standard library alone.
 
     python release.py             build dist/depbook-<version>-py3-none-any.whl; nothing leaves this machine
-    python release.py --publish   ... and upload it. Asks for a PyPI token, or reads PYPI_TOKEN
+    python release.py --publish   ... and upload it. .github/workflows/publish.yml runs this for a pushed version tag;
+                                  elsewhere it asks for a PyPI token, or reads PYPI_TOKEN
 
 It is also the build backend pyproject.toml names, so `pip install .` works without downloading a build tool.
 """
@@ -11,6 +12,7 @@ import base64
 import email
 import getpass
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +28,7 @@ PROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 NAME, VERSION = PROJECT["name"], PROJECT["version"]
 INFO = f"{NAME}-{VERSION}.dist-info"
 UPLOAD = "https://upload.pypi.org/legacy/"
+MINT = "https://pypi.org/_/oidc/mint-token"
 
 
 def text_of(name):
@@ -85,11 +88,33 @@ def form(wheel):
     return body + f"\r\n--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
 
 
+def find_token():
+    """In CI, a token for the next few minutes: GitHub says which workflow this is, and PyPI trusts that one."""
+    url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+    if not url:
+        return os.environ.get("PYPI_TOKEN") or getpass.getpass("PyPI token (hidden): ")
+    tag = os.environ.get("GITHUB_REF_NAME")
+    if tag != f"v{VERSION}":
+        sys.exit(f"The tag is {tag}, but pyproject.toml says {VERSION}")
+    runner = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+    identity = ask(urllib.request.Request(f"{url}&audience=pypi", headers={"Authorization": f"Bearer {runner}"}))
+    body = json.dumps({"token": identity["value"]}).encode()
+    return ask(urllib.request.Request(MINT, body, {"Content-Type": "application/json"}))["token"]
+
+
+def ask(request):
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as error:
+        sys.exit(f"No token: {error.code} {error.reason}\n{error.read().decode(errors='replace')[:1000]}")
+
+
 def publish(wheel):
     changed = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True, check=True)
     if changed.stdout:
         sys.exit("Commit first: a release is a commit, and PyPI never takes the same version twice")
-    token = os.environ.get("PYPI_TOKEN") or getpass.getpass("PyPI token (hidden): ")
+    token = find_token()
     body, content_type = form(wheel)
     credentials = base64.b64encode(f"__token__:{token.strip()}".encode()).decode()
     request = urllib.request.Request(UPLOAD, body, {"Content-Type": content_type,

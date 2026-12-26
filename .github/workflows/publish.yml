@@ -1,0 +1,36 @@
+# Publishes a pushed version tag, such as v0.1.1, on PyPI. PyPI trusts this file in this repository, with the
+# environment pypi (its "trusted publisher"), so no token is stored anywhere.
+# No actions: each would be third-party code next to the right to publish.
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - &checkout
+        name: Check out the tagged commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: Test and build
+        run: |
+          python3 -m unittest
+          python3 release.py
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: pypi # waits for the owner's approval
+    permissions:
+      id-token: write # proves to PyPI which workflow is asking
+    steps:
+      - *checkout
+      - name: Publish
+        run: python3 release.py --publish
