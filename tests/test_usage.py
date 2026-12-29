@@ -339,7 +339,7 @@ dependencies {
         code, output = self.run_command("advisories", "--used")
         self.assertEqual(code, depbook.NO)
         self.assertIn("npm/a@1.4.1: 1 (asked", output)
-        self.assertNotIn("npm/b", output)
+        self.assertNotIn("Advisories for npm/b", output)
         self.run_command("accept", "npm:a", "GHSA-1", "never called")
         self.assertEqual(self.run_command("advisories", "--used")[0], depbook.OK)
         self.sources["https://api.osv.dev"] = OSError("offline")

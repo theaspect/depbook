@@ -221,7 +221,7 @@ class Check(ProjectTest):
             code, output = self.run_command("advisories", package)
             self.assertEqual(code, depbook.UNSURE, output)
             self.assertIn("no registry has 1.4.1", output)
-        self.sources["mirror"] = {}
+        self.sources["mirror"] = "<project/>"
         self.run_command("config", "maven_urls=https://repo1.maven.org/maven2", "maven_urls=https://mirror")
         self.assertEqual(self.run_command("advisories", "maven:g:a@1.4.1")[0], depbook.OK)
 

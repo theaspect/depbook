@@ -55,7 +55,7 @@ fail somebody's unrelated change. The skill has a
 [workflow for that](https://github.com/theaspect/depbook/blob/main/SKILL.md#on-a-schedule), so you can ask your agent to
 set it up.
 
-They read npm, Python, Gradle and GitHub Actions.
+They read npm, Python, Gradle, GitHub Actions and Dockerfiles, and find copied files and scripts loaded from other sites.
 
 ### Gradle runs code
 

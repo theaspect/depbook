@@ -68,6 +68,7 @@ class ProjectTest(unittest.TestCase):
         self.asked = []
         self.addCleanup(depbook.feed.cache_clear)
         self.addCleanup(depbook.commit_of.cache_clear)
+        self.addCleanup(depbook.pom_text.cache_clear)
         for patch in (
             mock.patch.object(depbook, "fetch", self.fetch),
             mock.patch.dict(os.environ, {"DEPBOOK_HOME": str(self.home)}),

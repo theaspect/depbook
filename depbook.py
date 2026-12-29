@@ -14,8 +14,10 @@ Python 3.11+, standard library only. SKILL.md says how to use it.
 
 import argparse
 import base64
+import concurrent.futures
 import datetime
 import email.utils
+import fnmatch
 import functools
 import hashlib
 import http.client
@@ -28,14 +30,16 @@ import sys
 import tempfile
 import tomllib
 import typing
+import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator, Sequence
+import xml.etree.ElementTree
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.3.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.4.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -63,6 +67,9 @@ CONFIG = {
     "licenses": [],  # those lint allows; empty allows all
     "private_words": [],  # regular expressions lint looks for in facts, such as ticket numbers and project names
     "pin_actions": True,  # whether audit wants GitHub Actions pinned by commit
+    "pin_images": True,  # whether audit wants Docker images pinned by digest
+    "approvers": {},  # an ecosystem -> who alone may approve there, in writing
+    "require_origin": False,  # whether lint wants to know who brought in each approved package
 }
 
 # What the set command may change, by the file it is in. A field's example value gives its type
@@ -75,8 +82,21 @@ FACT_FIELDS = {
     "reviewed": "",
     "checked": datetime.date.min,
 }
-DECISION_FIELDS = {"versions": [], "scope": "", "min_age_days": 0}
-DECISION_HEADER = DECISION_FIELDS | {"status": "", "date": datetime.date.min, "accepted": {}, "remind": {}, "early": {}}
+DECISION_FIELDS = {"versions": [], "scope": "", "min_age_days": 0, "covers": [], "via": []}
+DECISION_HEADER = DECISION_FIELDS | {
+    "status": "",
+    "date": datetime.date.min,
+    "by": "",  # who said yes, and where it is written
+    "link": "",
+    "accepted": {},
+    "remind": {},
+    "early": {},
+    "only": {},  # a range of versions -> the folders and files it is approved for
+    "pinned": {},  # a file -> its sha256, or the text it must hold
+    "added": {},  # ORIGIN_FIELDS: who brought the package in
+    "updated": {},  # and who last changed its version
+}
+ORIGIN_FIELDS = ("by", "date", "from", "to", "link", "why")
 SCOPES = ("build", "tool", "temporary")
 
 
@@ -322,6 +342,70 @@ def find_facts(project: Path | None, config: Table, key: str) -> tuple[str, Path
 def facts_of(project: Path | None, config: Table, key: str) -> Table:
     path = find_facts(project, config, key)[1]
     return header(path) if path else {}
+
+
+# --- Decisions: which one speaks for a package, and where it holds
+
+
+def facts_for(project: Path | None, config: Table, decisions: dict[str, Table], key: str) -> Table:
+    """The package's own facts, else those of the entry that covers it."""
+    return facts_of(project, config, key) or facts_of(project, config, decided_in(decisions, key))
+
+
+def load_decisions(project: Path) -> dict[str, Table]:
+    return {key: header(entry(project / "decisions", key)) for key in keys(project / "decisions")}
+
+
+def covers_problem(pattern: str) -> str:
+    """A wildcard may stand only where one publisher owns all the names: anybody can publish npm's lit-something."""
+    ecosystem, _, name = pattern.partition(":")
+    owned = {
+        "maven": r"([\w-]+(\.[\w-]+)*|[\w-]+(\.[\w-]+)+\.\*):[\w.*-]+",  # com.* would be half of Maven
+        "npm": r"@[\w.-]+/[\w.*-]+",
+        "github": r"[\w.-]+/[\w.*-]+",
+        "docker": r"[\w.-]+(/[\w.-]+)*/[\w.*-]+",
+    }
+    try:
+        parse_package(pattern.replace("*", "x"))
+    except DepbookError as error:
+        return str(error)
+    if "@" in name[1:]:
+        return f"covers {pattern}: leave the version out"
+    if "*" in name and not re.fullmatch(owned.get(ecosystem, r"(?!)"), name):
+        return f"covers {pattern}: a * needs an owner before it, as in maven:io.netty:* or npm:@lit/*"
+    return ""
+
+
+def decided_in(decisions: dict[str, Table], key: str) -> str:
+    """The entry that decides on the package: its own, else the one that covers it most closely, else its own again."""
+    if key in decisions:
+        return key
+    matching = [
+        (len(pattern), other)
+        for other, decision in decisions.items()
+        for pattern in decision.get("covers", [])
+        if not covers_problem(pattern) and fnmatch.fnmatchcase(key, pattern_key(pattern))
+    ]
+    return max(matching)[1] if matching else key
+
+
+def pattern_key(pattern: str) -> str:
+    """'maven:io.netty:*' -> 'maven/io.netty/*'"""
+    return parse_package(pattern.replace("*", "__any__"))[0].replace("__any__", "*")
+
+
+def is_in(place: str, folders: Iterable[str]) -> bool:
+    return any(place == folder or place.startswith(f"{folder}/") for folder in folders)
+
+
+def parse_places(texts: Iterable[str]) -> list[str]:
+    """Folders or files, written as from the project's root."""
+    root = find_project().parent
+    places = [text.replace("\\", "/").removeprefix("./").strip("/") for text in texts]
+    for text, place in zip(texts, places, strict=True):
+        if not place or not (root / place).resolve().is_relative_to(root.resolve()) or not (root / place).exists():
+            raise DepbookError(f"Not a file or folder of this project: {text}. Write it as from {root}")
+    return places
 
 
 # --- Versions
@@ -621,10 +705,115 @@ def fetch(url: str, body: Table | None = None, head: bool = False, text: bool = 
     request = urllib.request.Request(url, data, headers, method="HEAD" if head else None)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            answer = None if head else response.read().decode() if text else json.load(response)
+            answer = None if head else response.read().decode(errors="replace") if text else json.load(response)
             return answer, response.headers
     except http.client.HTTPException as error:  # such as an answer cut short
         raise OSError(f"{type(error).__name__}: {error}") from error
+
+
+def is_missing(error: Exception) -> bool:
+    return isinstance(error, urllib.error.HTTPError) and error.code in (404, 410)
+
+
+def github_name(address: str | None) -> str:
+    """owner/name out of any way to write a repository: https, git@, scm:git:, or npm's github:owner/name."""
+    text = (address or "").strip()
+    match = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+)", text) or re.fullmatch(r"(?:github:)?([\w.-]+/[\w.-]+)", text)
+    name = match[1].removesuffix(".git") if match else ""
+    return "" if name.startswith("sponsors/") else name
+
+
+def repository_of(key: str, version: str, config: Table) -> str:
+    """The GitHub repository its registry names for a package, or nothing when it names none there."""
+    ecosystem, name = key.split("/", 1)
+    quoted = urllib.parse.quote(version, safe="")
+    if ecosystem == "npm":
+        stated = fetch(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}/{quoted}")[0].get("repository")
+        return github_name(stated.get("url") if isinstance(stated, dict) else stated)
+    if ecosystem == "pypi":
+        info = fetch(f"https://pypi.org/pypi/{name}/{quoted}/json")[0].get("info", {})
+        links = {label.lower(): link for label, link in (info.get("project_urls") or {}).items()}
+        # Other links may lead to a sponsor's or a documentation tool's repository
+        wanted = [link for label, link in links.items() if re.search(r"source|repo|code|github", label)]
+        wanted += [links.get("homepage"), info.get("home_page")]
+        return next(filter(None, (github_name(link) for link in wanted if link and "github.com" in link)), "")
+    if ecosystem == "maven":
+        return pom_repository(name, version, tuple(config["maven_urls"]))
+    return ""
+
+
+def pom_repository(name: str, version: str, urls: tuple[str, ...]) -> str:
+    """What the POM says, else its parent's, and so on. Eight at most, against a loop."""
+    for _ in range(8):
+        try:
+            pom = xml.etree.ElementTree.fromstring(pom_text(name, version, urls))
+        except xml.etree.ElementTree.ParseError:
+            return ""
+        for where in ("scm/{*}url", "scm/{*}connection", "scm/{*}developerConnection", "url"):
+            found = pom.findtext("{*}" + where) or ""
+            if "github.com" in found and github_name(found):
+                return github_name(found)
+        parent = [(pom.findtext("{*}parent/{*}" + part) or "").strip() for part in ("groupId", "artifactId", "version")]
+        if not all(parent) or "$" in "".join(parent):
+            return ""
+        name, version = f"{parent[0]}/{parent[1]}", parent[2]
+    return ""
+
+
+@functools.cache  # many modules share a parent
+def pom_text(name: str, version: str, urls: tuple[str, ...]) -> str:
+    problems: list[OSError] = []
+    for url in urls:
+        try:
+            return fetch(f"{url.rstrip('/')}/{pom_path(name, version)}", text=True)[0]
+        except OSError as error:
+            problems.append(error)
+    raise next((each for each in problems if not is_missing(each)), problems[0])
+
+
+def github_calls_left() -> int | None:
+    """How many more GitHub answers this hour; asking costs none. None when it doesn't say."""
+    try:
+        return int(fetch(f"{GITHUB_API}rate_limit")[0]["resources"]["core"]["remaining"])
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
+def find_feeds(wanted: dict[str, str], config: Table) -> tuple[dict[str, str], list[str]]:
+    """({key: repository}, notes) for {key: version}: whose repository is known and has answered. Hundreds of small
+    questions, so several at a time."""
+
+    def look_up(each: Keyed) -> tuple[str, str]:
+        try:
+            return repository_of(*each, config), ""
+        except (OSError, ValueError) as error:  # a registry without it is a private package: no source, no failure
+            return "", "" if is_missing(error) else f"{each[0]}: nobody said where its repository is ({error})"
+
+    def ask(repository: str) -> Exception | None:
+        try:
+            feed(repository)
+        except (OSError, ValueError) as error:
+            return error
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        answers = dict(zip(wanted, pool.map(look_up, wanted.items()), strict=True))
+        notes = [problem for _, problem in answers.values() if problem]
+        repositories = sorted({repository for repository, _ in answers.values() if repository})
+        left = github_calls_left()
+        if left is not None and left < len(repositories):
+            notes.append(
+                f"{len(repositories)} projects' own feeds weren't read: GitHub allows {left} more calls this hour. "
+                "Set GITHUB_TOKEN, or wait"
+            )
+            return {}, notes
+        problems = dict(zip(repositories, pool.map(ask, repositories), strict=True))
+    failed = {repository: error for repository, error in problems.items() if error and not is_missing(error)}
+    if failed:
+        notes.append(f"no answer from the feeds of {', '.join(failed)} ({next(iter(failed.values()))})")
+    return {
+        key: repository for key, (repository, _) in answers.items() if repository and not problems[repository]
+    }, notes
 
 
 def feeds_of(key: str, facts: Table) -> tuple[list[str], list[str]]:
@@ -666,13 +855,27 @@ def why_unknown(key: str, version: str, config: Table) -> str:
 
 
 def report_advisories(
-    key: str, version: str, facts: Table, config: Table, decision: Table, exists: bool = False
+    key: str,
+    version: str,
+    facts: Table,
+    config: Table,
+    decision: Table,
+    exists: bool = False,
+    places: Collection[str] = (),
 ) -> int:
     """Asks every source and prints what each says. NO when any lists an advisory the decision doesn't accept, else UNSURE when
-    a source failed, couldn't be compared, or none could answer. exists: we already know that this version does."""
+    a source failed, couldn't be compared, or none could answer. exists: we already know that this version does.
+    places: where the project uses it, for what is accepted only somewhere."""
     ecosystem, name = key.split("/")[0], name_of(key)
-    repositories, pages = feeds_of(key, facts)
     answers, notes, failed = {}, [], False  # answers: source -> its reports
+    if not facts.get("repository") and not feeds_of(key, facts)[0]:
+        try:
+            repository = repository_of(key, version, config)
+            facts = facts | ({"repository": f"https://github.com/{repository}"} if repository else {})
+        except (OSError, ValueError) as error:
+            failed = not is_missing(error)
+            notes.append(f"nobody said where its repository is ({error})")
+    repositories, pages = feeds_of(key, facts)
     for url in config["osv_urls"] if ecosystem in config["osv_ecosystems"] else []:
         source = urllib.parse.urlsplit(url).netloc
         try:
@@ -742,7 +945,7 @@ def report_advisories(
     for group in groups:
         identifier = min((each["id"] for _, each in group), key=lambda text: (not text.startswith("GHSA"), text))
         lapses = [
-            why_lapsed(terms, version)
+            why_lapsed(terms, version, places)
             for name, terms in acceptances.items()
             if any(name in each["names"] for _, each in group)
         ]
@@ -1007,6 +1210,9 @@ class Usage:
         self.gradle_risks: list[str] = []  # what makes running it unsafe
         self.gradle_ran = False
         self.added: set[str | None] = set()  # what Gradle's plugins declare on their own
+        self.places: dict[Keyed, set[str]] = {}  # (key, version) -> the lock files or Gradle projects that have it
+        self.loaded: list[tuple[str, str, str]] = []  # (file, address, tag): what a page loads from elsewhere
+        self.vendored: list[str] = []  # other people's files, copied into the project
 
     def name(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -1016,13 +1222,20 @@ class Usage:
         if key:
             self.declared.append(Declared(key, (spec or "").strip() or None, self.name(path), label))
 
-    def lock(self, ecosystem: str, path: Path, releases: Iterable[tuple[str, str | None]]) -> None:
+    def lock(self, ecosystem: str, path: Path, releases: Iterable[tuple[str, str | None]], place: str = "") -> None:
         versions = {}
         for name, version in releases:
             key = self.key(ecosystem, name, path)
             if key and version:
                 versions.setdefault(key, set()).add(version)
+                self.places.setdefault((key, version), set()).add(place or self.name(path))
         self.locks.append((ecosystem, path.parent, versions))
+
+    def places_of(self, each: Declared, version: str) -> list[str]:
+        """Where a declared version is used: Gradle knows the projects, else it is the file that names it."""
+        if each.key.startswith("maven/") and self.gradle_ran:
+            return sorted(self.places.get((each.key, version), {each.source}))
+        return [each.source]
 
     def key(self, ecosystem: str, name: str, path: Path) -> str | None:
         try:
@@ -1046,7 +1259,7 @@ class Usage:
     def versions_of(self, each: Declared) -> set[str]:
         """The versions really used, as far as the files and Gradle say; empty when they don't."""
         ecosystem = each.key.split("/")[0]
-        if each.spec and (ecosystem in ("github", "generic") or is_address(each.spec)):
+        if each.spec and (ecosystem in ("github", "generic", "docker") or is_address(each.spec)):
             return {each.spec}
         found = self.locked(ecosystem, (self.root / each.source).parent).get(each.key, set())
         # A lock file can hold several, some of them only for other packages. Gradle's may differ from what was asked
@@ -1108,6 +1321,98 @@ def read_usage(project: Path, config: Table) -> Usage:
     return usage
 
 
+# What no package manager installs
+
+
+def declare_image(text: str, path: Path, usage: Usage) -> None:
+    """node:22-slim@sha256:...: a name, a tag, and a digest, the only part that can't be moved."""
+    match = re.fullmatch(r"([\w.-]+(?::\d+(?=/))?(?:/[\w.-]+)*?)(?::([\w.-]+))?(?:@(sha256:[0-9a-f]{64}))?", text)
+    if not match:
+        usage.notes.append(f"{usage.name(path)}: can't read the image {text}")
+        return
+    name = re.sub(r"^(docker\.io/)?(library/)?", "", match[1])
+    usage.declare("docker", name, match[3] or match[2] or "latest", path, match[2] or "")
+
+
+def read_dockerfile(path: Path, usage: Usage, _: Table) -> None:
+    text = re.sub(r"\\\n", " ", re.sub(r"^\s*#.*\n", "", read(path), flags=re.MULTILINE))
+    known, stages = {}, {"scratch"}
+    for line in text.splitlines():
+        default = re.match(r"\s*ARG\s+(\w+)=(\S+)", line, re.IGNORECASE)
+        if default:
+            known[default[1]] = default[2].strip("\"'")
+        base = re.match(r"\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", line, re.IGNORECASE)
+        copied = re.match(r"\s*(?:COPY|ADD)\s.*?--from=(\S+)", line, re.IGNORECASE)
+        mounted = re.findall(r"--mount=\S*?\bfrom=([^\s,]+)", line)
+        for image in filter(None, (base and base[1], copied and copied[1], *mounted)):
+            image = re.sub(r"\$\{?(\w+)(?::-([^}]*))?}?", lambda name: known.get(name[1]) or name[2] or name[0], image)
+            if "$" in image:
+                usage.notes.append(f"{usage.name(path)}: {image} comes from outside the file. Pin it where it is set")
+            elif image.lower() not in stages and not image.isdecimal():
+                declare_image(image, path, usage)
+        if base and base[2]:
+            stages.add(base[2].lower())
+
+
+def read_page(path: Path, usage: Usage, _: Table) -> None:
+    text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8", errors="replace"), flags=re.DOTALL)
+    for tag in re.findall(r"<(?:script|link)\b[^>]*>", text, re.IGNORECASE):
+        address = re.search(r"""\b(?:src|href)\s*=\s*["']((?:https?:)?//[^"']+)""", tag, re.IGNORECASE)
+        is_code = tag[:7].lower() == "<script" or re.search(
+            r"""\brel\s*=\s*["']?[^"'>]*stylesheet""", tag, re.IGNORECASE
+        )
+        if address and is_code:
+            usage.loaded.append((usage.name(path), address[1], tag))
+
+
+def read_vendored(path: Path, usage: Usage, _: Table) -> None:
+    if path.name != "gradle-wrapper.jar":  # wrapper_risk compares that one with Gradle's own
+        usage.vendored.append(usage.name(path))
+
+
+def file_digest(path: Path) -> str:
+    """Of a text with Unix line ends, so that a checkout on Windows has the same one."""
+    data = path.read_bytes()
+    return hashlib.sha256(data if b"\0" in data else data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def pin_problem(root: Path, file: str, terms: Table) -> str:
+    """Why a file isn't what was approved, or nothing when it is."""
+    path = root / file
+    if not path.is_file():
+        return f"{file} is gone. Pin the new place, or --drop it"
+    if "sha256" in terms:
+        return "" if file_digest(path) == terms["sha256"] else f"{file} has changed since it was approved"
+    if terms.get("text") and terms["text"] in path.read_text(encoding="utf-8", errors="replace"):
+        return ""
+    return f"{file} no longer has {terms.get('text') or 'anything to look for'}"
+
+
+def judge_pins(usage: Usage, decisions: dict[str, Table]) -> list[tuple[int, str]]:
+    """What the approved decisions pin must be so, and what the project loads or has copied must be pinned by one."""
+    pinned = [
+        (key, file, terms)
+        for key, decision in decisions.items()
+        if decision.get("status") == "approved"
+        for file, terms in decision.get("pinned", {}).items()
+    ]
+    problems = [(key, pin_problem(usage.root, file, terms)) for key, file, terms in pinned]
+    findings = [(NO, f"{key}: {problem}") for key, problem in problems if problem]
+    findings += [
+        (NO, f"{file} loads {address}: no approved decision pins it there")
+        for file, address, tag in usage.loaded
+        if not any(
+            file == where and ("sha256" in terms or terms.get("text", "\0") in tag) for _, where, terms in pinned
+        )
+    ]
+    whole = {file for _, file, terms in pinned if "sha256" in terms}
+    return findings + [
+        (NO, f"{file} is somebody else's file: no approved decision pins it")
+        for file in usage.vendored
+        if file not in whole
+    ]
+
+
 def read_unsupported(path: Path, usage: Usage, _: Table) -> None:
     if path.name not in ("setup.py", "setup.cfg") or re.search(r"(install|setup|extras)_requires?", read(path)):
         usage.notes.append(
@@ -1130,6 +1435,28 @@ def read_package_json(path: Path, usage: Usage, _: Table) -> None:
             if alias:
                 name, spec = alias[1], alias[2]
             usage.declare("npm", name, None if spec and spec.startswith("catalog:") else spec, path)
+    pnpm = data.get("pnpm") or {}
+    for table in (data.get("overrides"), data.get("resolutions"), pnpm.get("overrides")):
+        for name, spec in overrides_in(table or {}):
+            usage.declare("npm", name, spec, path)
+
+
+def overrides_in(table: Table, parent: str = "") -> Iterator[tuple[str, str]]:
+    """The versions a project forces on what others bring: npm nests them, yarn writes a/b, pnpm a>b."""
+    for selector, value in table.items():
+        last = re.split(r"(?<=\w)>(?=[@\w])", selector)[-1]
+        match = re.search(r"((?:@[^@/]+/)?[^@/]+)(?:@[^/]*)?$", last)
+        name = parent if selector == "." else match[1] if match else last
+        if isinstance(value, dict):
+            yield from overrides_in(value, name)
+            continue
+        alias = re.fullmatch(r"npm:(@?[^@]+)@(.+)", value)
+        if alias:
+            name, value = alias[1], alias[2]
+        if value not in ("", "-") and not re.match(
+            r"\$|(workspace|file|link|portal|catalog):", value
+        ):  # $a: as declared
+            yield name, value
 
 
 def read_package_lock(path: Path, usage: Usage, _: Table) -> None:
@@ -1272,6 +1599,9 @@ def read_workflow(path: Path, usage: Usage, _: Table) -> None:
     uses = r"""^\s*(?:-\s*)?["']?uses["']?\s*:\s*["']?([^\s"'#]+)["']?[ \t]*(?:#[ \t]*(\S+))?"""
     for target, label in re.findall(uses, read(path), re.MULTILINE):
         if target.startswith("./"):
+            continue
+        if target.startswith("docker://"):
+            declare_image(target.removeprefix("docker://"), path, usage)
             continue
         name, at, ref = target.partition("@")
         if "://" in target or not at or "/" not in name:
@@ -1418,6 +1748,9 @@ READERS = [
     (r"(.*/)?[\w-]*gradle\.lockfile", read_gradle_lock),
     (r"(.*/)?gradle/wrapper/gradle-wrapper\.properties", read_gradle_wrapper),
     (r"(.*/)?(Pipfile|setup\.py|setup\.cfg|pom\.xml|bun\.lockb?)", read_unsupported),
+    (r"(.*/)?(([\w.-]+\.)?(Docker|Container)file|(Docker|Container)file[.-][\w.-]+)", read_dockerfile),
+    (r".*\.(html?|gsp|jsp|ftlh?|hbs|mustache|twig|erb|ejs|php|cshtml|jinja2?|j2|vue|svelte)", read_page),
+    (r".*\.(min\.(js|mjs|css)|jar)", read_vendored),
 ]
 GRADLE_FILE = r"\.gradle(\.kts)?$|\.versions\.toml$"
 
@@ -1426,12 +1759,12 @@ GRADLE_FILE = r"\.gradle(\.kts)?$|\.versions\.toml$"
 GRADLE_SCRIPT = """
 def out = new File('%s')
 def say = { Object... parts -> out.append(parts.join('\\t') + '\\n', 'UTF-8') }
-def list = { kind, configurations ->
+def list = { kind, configurations, folder ->
     configurations.findAll { it.canBeResolved }.each { configuration ->
         def result = configuration.incoming.resolutionResult
         result.allComponents.each {
             if (it.id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier)
-                say(kind, it.id.group + ':' + it.id.module, it.id.version)
+                say(kind, it.id.group + ':' + it.id.module, it.id.version, folder.canonicalPath)
         }
         result.allDependencies.each {
             if (it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult)
@@ -1443,12 +1776,12 @@ def list = { kind, configurations ->
         }
     }
 }
-gradle.settingsEvaluated { list('plugin', it.buildscript.configurations) }
+gradle.settingsEvaluated { list('plugin', it.buildscript.configurations, it.settingsDir) }
 gradle.projectsEvaluated { build ->
     say('build', build.rootProject.projectDir.canonicalPath, '')
     build.rootProject.allprojects { project ->  // not each: only this locks the project, as resolving needs
-        list('plugin', project.buildscript.configurations)
-        list('library', project.configurations)
+        list('plugin', project.buildscript.configurations, project.projectDir)
+        list('library', project.configurations, project.projectDir)
     }
 }
 """
@@ -1508,7 +1841,7 @@ def wrapper_risk(folder: Path, version: str) -> str | None:
 
 
 def run_gradle(folder: Path, offline: bool, extra: Iterable[str] = ()) -> list[tuple[str, ...]]:
-    """[(kind, name, version)] from Gradle itself, by the build's own wrapper."""
+    """[(kind, name, version)] from Gradle itself, by the build's own wrapper. A version comes with its project's folder."""
     is_windows = os.name == "nt"
     wrapper = folder / ("gradlew.bat" if is_windows else "gradlew")
     if not wrapper.is_file():
@@ -1555,6 +1888,7 @@ def gradle_folders(usage: Usage) -> list[Path]:
 def resolve_gradle(usage: Usage, offline: bool, extra: Iterable[str]) -> None:
     """Adds what Gradle resolves: versions from BOMs, those a conflict raised, and all that comes with them."""
     usage.locks = [lock for lock in usage.locks if lock[0] != "maven"]  # Gradle has read those itself
+    usage.places = {release: places for release, places in usage.places.items() if not release[0].startswith("maven/")}
     seen = set()
     for folder in gradle_folders(usage):
         if folder.resolve() in seen:  # part of a build that already ran
@@ -1565,17 +1899,18 @@ def resolve_gradle(usage: Usage, offline: bool, extra: Iterable[str]) -> None:
             usage.notes.append(str(error))
             continue
         usage.gradle_ran = True
-        seen |= {Path(name).resolve() for kind, name, _ in found if kind == "build"}
-        usage.lock(
-            "maven",
-            folder / "gradlew",
-            [(name, version) for kind, name, version in found if kind in ("plugin", "library")],
-        )
-        usage.added |= {usage.key("maven", name, folder / "gradlew") for kind, name, _ in found if kind == "direct"}
+        seen |= {Path(name).resolve() for kind, name, *_ in found if kind == "build"}
+        projects = {}
+        for kind, name, version, *where in found:
+            if kind in ("plugin", "library"):
+                projects.setdefault(where[0] if where else str(folder), []).append((name, version))
+        for where, releases in projects.items():
+            inside = Path(where).resolve()
+            place = inside.relative_to(usage.root).as_posix() if inside.is_relative_to(usage.root) else where
+            usage.lock("maven", folder / "gradlew", releases, place)  # any file may declare it, so they stay together
+        usage.added |= {usage.key("maven", name, folder / "gradlew") for kind, name, *_ in found if kind == "direct"}
         usage.notes += [
-            f"Gradle couldn't resolve {name} ({configuration})"
-            for kind, name, configuration in found
-            if kind == "unresolved"
+            f"Gradle couldn't resolve {name} ({where[0]})" for kind, name, *where in found if kind == "unresolved"
         ]
     for source in sorted({each.source for each in usage.declared if re.search(GRADLE_FILE, each.source)}):
         if not any((usage.root / source).resolve().is_relative_to(folder) for folder in seen):
@@ -1587,13 +1922,18 @@ def resolve_gradle(usage: Usage, offline: bool, extra: Iterable[str]) -> None:
 
 def judge(each: Declared, usage: Usage, decisions: dict[str, Table]) -> list[tuple[int | None, str, str]]:
     """[(verdict, version, why)] on one declared dependency; a None verdict waits for Gradle."""
-    decision = decisions.get(each.key, {})
+    decision = decisions.get(decided_in(decisions, each.key), {})
     versions = usage.versions_of(each)
-    if versions or decision.get("status") != "approved":
+    exact = each.spec if each.spec in decision.get("versions", []) else None
+    if versions or exact or decision.get("status") != "approved":
         named = sorted(versions) or [each.spec or "any version"]
-        return [(verdict, version, why) for version in named for verdict, why in [approval(decision, version)]]
-    if each.spec and each.spec in decision.get("versions", []):
-        return [(OK, each.spec, "")]
+        found = [
+            (verdict, version, why)
+            for version in named
+            for place in usage.places_of(each, version)
+            for verdict, why in [approval(decision, version, place)]
+        ]
+        return list(dict.fromkeys(found))
     if each.key.startswith("maven/") and not each.spec and not usage.gradle_ran:
         return [(None, "any version", "Gradle has to say its version")]
     return [(UNSURE, each.spec or "any version", "Can't tell: no lock file says which version it is")]
@@ -1602,7 +1942,7 @@ def judge(each: Declared, usage: Usage, decisions: dict[str, Table]) -> list[tup
 def look_at_use(project: Path, config: Table, options: argparse.Namespace) -> tuple[Usage, dict[str, Table]]:
     """What the project uses, with Gradle's own answer unless the files name something that isn't approved."""
     usage = read_usage(project, config)
-    decisions = {key: header(entry(project / "decisions", key)) for key in keys(project / "decisions")}
+    decisions = load_decisions(project)
     has_wrapper = any(each.key == "generic/gradle" for each in usage.declared)
     if not has_wrapper and any(re.search(GRADLE_FILE, each.source) for each in usage.declared):
         usage.notes.append("no Gradle wrapper, so nobody could ask Gradle for the versions")
@@ -1647,7 +1987,7 @@ def audit(options: argparse.Namespace) -> int:
     project = find_project()
     config = load_config(project)
     usage, decisions = look_at_use(project, config, options)
-    findings, waiting = {}, set()  # {(verdict, text): files}
+    findings, waiting, others = {}, set(), set()  # {(verdict, text): files}
     for each in usage.declared:
         for verdict, version, why in judge(each, usage, decisions):
             if verdict is None:
@@ -1658,11 +1998,26 @@ def audit(options: argparse.Namespace) -> int:
         if each.key.startswith("github/") and config["pin_actions"] and not is_commit:
             text = f"{each.key}@{each.spec}: Not pinned: a tag or a branch can be moved, a commit can't"
             findings.setdefault((NO, text), []).append(each.source)
+        if each.key.startswith("docker/") and config["pin_images"] and not (each.spec or "").startswith("sha256:"):
+            text = f"{each.key}@{each.spec}: Not pinned: a tag can be moved, a digest can't"
+            findings.setdefault((NO, text), []).append(each.source)
     declared = {each.key for each in usage.declared}
     used = declared.union(*(versions for _, _, versions in usage.locks))
-    for key in used - declared:
-        if decisions.get(key, {}).get("status") == "rejected":
+    for (key, version), places in usage.places.items():
+        if key in declared:  # its other copies are what other packages asked for
+            continue
+        decision = decisions.get(decided_in(decisions, key), {})
+        if decision.get("status") == "rejected":
             findings[NO, f"{key}: Rejected here, but another package brings it in"] = []
+        elif decision.get("status") == "approved":
+            for place in sorted(places):
+                verdict, why = approval(decision, version, place)
+                if verdict and decision.get("via"):  # held here on purpose, so a slip matters
+                    finding = (verdict, f"{key}@{version}: {why}. Another package brings it in")
+                    findings.setdefault(finding, []).append(place)
+                elif verdict:
+                    others.add(f"{key}@{version}")
+    findings |= {finding: [] for finding in judge_pins(usage, decisions)}
     findings |= {(UNSURE, note): [] for note in unread(usage)}
     for (verdict, text), files in sorted(findings.items()):
         where = f" ({', '.join(dict.fromkeys(files))})" if files else ""
@@ -1670,21 +2025,49 @@ def audit(options: argparse.Namespace) -> int:
     print(f"{len(declared)} declared, {len(used - declared)} more come with them")
     if waiting:
         print(f"Only Gradle knows the versions of: {', '.join(sorted(waiting))}")
-    added = {key for key in usage.added if key} - declared - decisions.keys()
+    added = {key for key in usage.added if key and decided_in(decisions, key) not in decisions} - declared
     if added:
         print(f"Gradle's plugins add, without a decision here: {', '.join(sorted(added))}")
     complete = {ecosystem for ecosystem, _, _ in usage.locks if ecosystem != "maven" or usage.gradle_ran}
+    if others:
+        print(f"Other packages bring versions outside what is approved here: {', '.join(sorted(others))}")
+    speaking = {decided_in(decisions, key) for key in used}
     unused = [
         key
         for key, decision in decisions.items()
         if key.split("/")[0] in complete
-        and key not in used
+        and key not in speaking
+        and not decision.get("pinned")
         and decision.get("status") == "approved"
         and decision.get("scope") == "build"
     ]
     if unused:
         print(f"Approved, but nothing here uses it: {', '.join(unused)}")
+    for line in outdated(usage, decisions, complete):
+        print(line)
     return worst({OK, *(verdict for verdict, _ in findings)})
+
+
+def outdated(usage: Usage, decisions: dict[str, Table], complete: set[str]) -> Iterator[str]:
+    """What a decision says about the project that isn't so any more. Worth a look, but no reason to fail."""
+    versions = {}
+    for key, version in usage.places:
+        versions.setdefault(key, set()).add(version)
+    for key, decision in decisions.items():
+        if decision.get("status") != "approved":
+            continue
+        for parent in decision.get("via", []):
+            other, then = parse_package(parent)
+            now = versions.get(other, set())
+            if other.split("/")[0] not in complete or (now and then in (None, *now)):
+                continue
+            state = f"which is now {' and '.join(sorted(now))}" if now else "which nothing uses any more"
+            print_name = f"{other}@{then}" if then else other
+            yield f"{key} is here because of {print_name}, {state}: is it still needed?"
+        last = decision.get("updated", {}).get("to")
+        now = versions.get(key, set())
+        if last and now and last not in now:
+            yield f"{key}: its last recorded update is to {last}, and the project uses {' and '.join(sorted(now))}"
 
 
 def advisories_in_use(project: Path, config: Table, options: argparse.Namespace) -> int:
@@ -1706,19 +2089,43 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
             listed |= osv_listed(url, known, config)
         except (OSError, ValueError) as error:
             usage.notes.append(f"{urllib.parse.urlsplit(url).netloc}: no answer ({error})")
-    verdicts, quiet = {OK}, 0
+    facts = {key: facts_for(project, config, decisions, key) for key, _ in releases}
+    wanted = {
+        key: version for key, version in known if not facts[key].get("repository") and not feeds_of(key, facts[key])[0]
+    }
+    found, notes = find_feeds(wanted, config)
+    usage.notes += notes
+    verdicts, quiet, silent = {OK}, 0, set()
     for key, version in sorted(releases):
-        facts = facts_of(project, config, key)
-        if (key, version) in known and (key, version) not in listed and not feeds_of(key, facts)[0]:
-            quiet += 1
-            continue
-        decision = decisions.get(key, {})
-        verdicts.add(report_advisories(key, version, facts, config, decision, exists=True))  # somebody installed it
-    print(f"{len(releases)} versions in use. For {quiet} of them OSV had nothing, and no other source is known")
+        if key in found:
+            facts[key] = facts[key] | {"repository": f"https://github.com/{found[key]}"}
+        if (key, version) in known and (key, version) not in listed:
+            has_source = bool(feeds_of(key, facts[key])[0])
+            if not has_source or (key in found and not is_in_feed(found[key], key, version)):
+                quiet += 1
+                silent |= set() if has_source else {key}
+                continue
+        decision = decisions.get(decided_in(decisions, key), {})
+        places = usage.places.get((key, version)) or {
+            each.source
+            for each in usage.declared
+            if each.key == key and version in (each.label, *usage.versions_of(each))
+        }
+        verdicts.add(  # exists: somebody installed it
+            report_advisories(key, version, facts[key], config, decision, exists=True, places=places)
+        )
+    print(f"{len(releases)} versions in use. For {quiet} of them no source had anything")
+    if silent:
+        print(f"Only OSV was asked, as no GitHub repository is known, about: {', '.join(sorted(silent))}")
     for note in unread(usage):
         verdicts.add(UNSURE)
         print(f"UNSURE {note}")
     return worst(verdicts)
+
+
+def is_in_feed(repository: str, key: str, version: str) -> bool:
+    """Whether the project's own feed has anything on this version, be it only "can't tell"."""
+    return any(each["affected"] is not False for each in feed_reports(repository, name_of(key), version)[0])
 
 
 def osv_listed(url: str, releases: list[Keyed], config: Table) -> set[Keyed]:
@@ -1746,6 +2153,10 @@ def osv_listed(url: str, releases: list[Keyed], config: Table) -> set[Keyed]:
 def show(options: argparse.Namespace) -> int:
     key, _ = parse_package(options.package)
     project = find_project()
+    owner = decided_in(load_decisions(project), key)
+    if owner != key:
+        print(f"{key} is covered by {owner}\n")
+        key = owner
     decision = entry(project / "decisions", key)
     if decision.exists():
         print(f"## This project's decision\n\n{read(decision)}")
@@ -1779,11 +2190,12 @@ def check(options: argparse.Namespace) -> int:
     key, version = parse_release(options.package)
     project = find_project()
     config = load_config(project)
-    path = entry(project / "decisions", key)
-    decision = header(path) if path.exists() else {}
-    approved, why = approval(decision, version)
-    print(why)
-    facts, accepted = facts_of(project, config, key), accepted_here(decision, version)
+    decisions = load_decisions(project)
+    owner, places = decided_in(decisions, key), parse_places([options.place] if options.place else [])
+    decision = decisions.get(owner, {})
+    approved, why = approval(decision, version, *places)
+    print(why if owner == key else f"{why}, by {owner}, which covers it")
+    facts, accepted = facts_for(project, config, decisions, key), accepted_here(decision, version, places)
     verdicts, release, problem = {approved}, Release(), ""
     try:
         release = look_up_release(key, version, config)
@@ -1802,18 +2214,21 @@ def check(options: argparse.Namespace) -> int:
         except (OSError, ValueError) as error:
             print(f"Project: no answer from github.com/{repository} ({error})")
             verdicts.add(UNSURE)
-    verdicts.add(report_advisories(key, version, facts, config, decision, exists=bool(release.published)))
+    exists = bool(release.published)
+    verdicts.add(report_advisories(key, version, facts, config, decision, exists, places))
     return worst(verdicts)
 
 
-def accepted_here(decision: Table, version: str) -> set[str]:
-    return {name for name, terms in decision.get("accepted", {}).items() if not why_lapsed(terms, version)}
+def accepted_here(decision: Table, version: str, places: Collection[str] = ()) -> set[str]:
+    return {name for name, terms in decision.get("accepted", {}).items() if not why_lapsed(terms, version, places)}
 
 
-def why_lapsed(terms: Table, version: str) -> str:
-    """Why an acceptance doesn't hold for this version today, or nothing when it does."""
+def why_lapsed(terms: Table, version: str, places: Collection[str] = ()) -> str:
+    """Why an acceptance doesn't hold for this version today in all these places, or nothing when it does."""
     if expired(terms):
         return f"accepted until {terms['until']}"
+    if "in" in terms and not (places and all(is_in(place, terms["in"]) for place in places)):
+        return f"accepted only in {' and '.join(terms['in'])}"
     if "versions" not in terms or together([in_range(version, spec) for spec in terms["versions"]], all_of=False):
         return ""
     return f"accepted only for {' or '.join(terms['versions'])}"
@@ -1824,14 +2239,23 @@ def expired(terms: Table) -> bool:
     return "until" in terms and terms["until"] <= today()
 
 
-def approval(decision: Table, version: str) -> tuple[int, str]:
-    """(verdict, why)"""
+def approval(decision: Table, version: str, place: str = "") -> tuple[int, str]:
+    """(verdict, why). place: the file or folder that uses it, for versions approved only somewhere."""
     if not decision:
         return NO, "Not approved: this project has no decision"
     versions = decision.get("versions", [])
     if decision.get("status") != "approved":
         return NO, f"Not approved: the decision is '{decision.get('status')}'"
-    answer = together([in_range(version, spec) for spec in versions], all_of=False)
+    only = decision.get("only", {})
+    here = [spec for spec in versions if spec not in only or is_in(place, only[spec])]
+    answer = together([in_range(version, spec) for spec in here], all_of=False)
+    elsewhere = [spec for spec in versions if spec not in here and in_range(version, spec)]
+    if elsewhere and not answer:
+        folders = " and ".join(dict.fromkeys(folder for spec in elsewhere for folder in only[spec]))
+        if not place:
+            return UNSURE, f"Approved only in {folders}: say where you use it with --in"
+        return NO, f"Not approved in {place}: {version} is only for {folders}"
+    versions = here
     if answer and (number(version) or ((), False))[1] and version not in versions:
         answer = None  # a range doesn't approve its pre-releases
     if answer:
@@ -1853,15 +2277,14 @@ def advisories(options: argparse.Namespace) -> int:
     else:
         book = find_project() / "book"
         wanted = [(key, header(entry(book, key)).get("reviewed")) for key in keys(book)]
-    verdicts = {OK}
+    verdicts, decisions = {OK}, load_decisions(project) if project else {}
     for key, version in wanted:
         if not version:
             print(f"Advisories for {key}: no version to ask about")
             verdicts.add(UNSURE)
             continue
-        path = entry(project / "decisions", key) if project else None
-        decision = header(path) if path and path.exists() else {}
-        verdicts.add(report_advisories(key, version, facts_of(project, config, key), config, decision))
+        decision = decisions.get(decided_in(decisions, key), {})
+        verdicts.add(report_advisories(key, version, facts_for(project, config, decisions, key), config, decision))
     return worst(verdicts)
 
 
@@ -1911,7 +2334,7 @@ def lint(options: argparse.Namespace) -> int:
                 name = path.relative_to(project).as_posix()
                 findings += [f"{name}: {problem}" for problem in lint_entry(path, folder, fields, config)]
     for key in keys(project / "decisions"):
-        findings += [f"{key}: {problem}" for problem in lint_approved(project, key)]
+        findings += [f"{key}: {problem}" for problem in lint_approved(project, key, config)]
     print("\n".join(findings) or "Everything is in order")
     return NO if findings else OK
 
@@ -1989,7 +2412,29 @@ def lint_decision(decision: Table) -> list[str]:
             problems.append(f"accepted {name}: until is not a date")
         elif "versions" in terms and not is_readable_list(terms["versions"]):
             problems.append(f"accepted {name}: can't read its versions, a list of ranges")
+        elif "in" in terms and not is_list_of_places(terms["in"]):
+            problems.append(f"accepted {name}: in is a list of folders or files")
+    problems += [problem for problem in map(covers_problem, decision.get("covers", [])) if problem]
+    for parent in decision.get("via", []):
+        try:
+            parse_package(parent)
+        except DepbookError as error:
+            problems.append(f"via: {error}")
+    for spec, places in decision.get("only", {}).items():
+        if spec not in decision.get("versions", []):
+            problems.append(f"only: {spec} is none of its versions")
+        elif not is_list_of_places(places):
+            problems.append(f"only {spec}: needs a list of folders or files")
+    for file, terms in decision.get("pinned", {}).items():
+        if not isinstance(terms, dict) or len(terms) != 1 or not (terms.get("sha256") or terms.get("text")):
+            problems.append(f"pinned {file}: needs a sha256 or a text")
+    for name in ("added", "updated"):
+        problems += [f"{name}: {each} is unknown" for each in decision.get(name, {}) if each not in ORIGIN_FIELDS]
     return problems
+
+
+def is_list_of_places(places: typing.Any) -> bool:
+    return isinstance(places, list) and bool(places) and all(isinstance(place, str) and place for place in places)
 
 
 def is_readable_list(specs: typing.Any) -> bool:
@@ -2005,19 +2450,30 @@ def is_readable(spec: typing.Any) -> bool:
     return all(number(version) or build_tag(version) for _, version in bounds(spec) or [("", "unreadable")])
 
 
-def lint_approved(project: Path, key: str) -> list[str]:
+def approver_problem(key: str, decision: Table, config: Table) -> str:
+    wanted = config["approvers"].get(key.split("/")[0])
+    if not wanted or (decision.get("by") == wanted and decision.get("link")):
+        return ""
+    return f"only {wanted} approves {key.split('/')[0]}: packages, with a link to where that is written"
+
+
+def lint_approved(project: Path, key: str, config: Table) -> list[str]:
     """What an approval needs beside its own file."""
     try:
         decision, why = split_entry(entry(project / "decisions", key))
         if decision.get("status") != "approved":
             return []
+        problems = [approver_problem(key, decision, config)]
+        if config["require_origin"] and not decision.get("added"):
+            problems.append("approved, but nobody wrote down who brought it in: origin")
         copy = entry(project / "book", key)
         if not copy.exists():
-            return ["approved, but the project has no facts on it. sync, or add them"]
+            return [*filter(None, problems), "approved, but the project has no facts on it. sync, or add them"]
         facts, text = split_entry(copy)
     except DepbookError:
         return []  # said above
-    problems = [
+    problems = [each for each in problems if each]
+    problems += [
         f"approved with a TODO left in {where}"
         for where, each in (("its decision", why), ("its facts", text))
         if re.search(r"^TODO:", each, re.MULTILINE)
@@ -2095,9 +2551,9 @@ def wanted_facts(project: Path, config: Table, packages: list[str]) -> dict[str,
     if packages:
         named = [parse_package(package) for package in packages]
         return {key: [version] if version else [] for key, version in named}
-    usage, wanted = read_usage(project, config), {}
+    usage, decisions, wanted = read_usage(project, config), load_decisions(project), {}
     for each in usage.declared:
-        if entry(project / "decisions", each.key).exists():
+        if decided_in(decisions, each.key) in decisions:
             continue
         found = wanted.setdefault(each.key, [])
         found += [
@@ -2154,6 +2610,9 @@ def change_decision(package: str, change: Callable[[Table], object], text: str =
     key, _ = parse_package(package)
     path = entry(find_project() / "decisions", key)
     if not path.exists():
+        owner = decided_in(load_decisions(find_project()), key)
+        if owner != key:
+            raise DepbookError(f"{owner} covers {key}. Change that, or start a decision of its own with add")
         raise DepbookError(f"This project has no decision on {key}. Start one with add")
     decision, body = split_entry(path)
     change(decision)
@@ -2163,16 +2622,85 @@ def change_decision(package: str, change: Callable[[Table], object], text: str =
 
 
 def approve(options: argparse.Namespace) -> int:
+    said = {name: value for name, value in (("by", options.by), ("link", options.link)) if value}
     versions = {"versions": options.versions} if options.versions else {}
-    return change_decision(
-        options.package, lambda decision: decision.update(versions, status="approved", date=today()), options.why
-    )
+    problem = approver_problem(parse_package(options.package)[0], said, load_config(find_project()))
+    if problem:
+        raise DepbookError(f"Not approved: {problem}. Add --by and --link")
+
+    def change(decision: Table) -> None:
+        forget_yes(decision)
+        decision.update(versions, status="approved", date=today(), **said)
+        forget_limits(decision)
+
+    return change_decision(options.package, change, options.why)
+
+
+def forget_yes(decision: Table) -> None:
+    """Whoever said yes said it to what was here before."""
+    for name in ("by", "link"):
+        decision.pop(name, None)
+
+
+def forget_limits(decision: Table) -> None:
+    """A range that is gone takes its limit along, or it would come back with the range."""
+    for spec in decision.get("only", {}).keys() - set(decision["versions"]):
+        del decision["only"][spec]
+
+
+def limit(options: argparse.Namespace) -> int:
+    places = parse_places(options.places)
+
+    def change(decision: Table) -> None:
+        table = decision.setdefault("only", {})
+        if options.drop:
+            drop(table, options.versions)
+            return
+        if options.versions not in decision["versions"]:
+            raise DepbookError(f"Its versions are {' or '.join(decision['versions'])}. Give one of them, as written")
+        if not places:
+            raise DepbookError("Only where? Give folders or files")
+        table[options.versions] = places
+
+    return change_decision(options.package, change)
+
+
+def pin(options: argparse.Namespace) -> int:
+    file = options.file if options.drop else parse_places([options.file])[0]
+
+    def change(decision: Table) -> None:
+        table = decision.setdefault("pinned", {})
+        if options.drop:
+            drop(table, file)
+            return
+        root = find_project().parent
+        terms = {"text": options.text} if options.text else {"sha256": file_digest(root / file)}
+        problem = pin_problem(root, file, terms)
+        if problem:
+            raise DepbookError(problem)
+        table[file] = terms
+
+    return change_decision(options.package, change)
+
+
+def origin(options: argparse.Namespace) -> int:
+    """Only the first and the last: git has those between."""
+    known = {
+        "by": options.by,
+        "date": parse_day(options.date),
+        "from": options.old,
+        "to": options.new,
+        "link": options.link,
+        "why": options.why,
+    }
+    terms = {name: value for name, value in known.items() if value}
+    return change_decision(options.package, lambda decision: decision.update({options.event: terms}))
 
 
 def reject(options: argparse.Namespace) -> int:
     return change_decision(
         options.package,
-        lambda decision: decision.update(status="rejected", date=today()),
+        lambda decision: (forget_yes(decision), decision.update(status="rejected", date=today())),
         f"**Rejected {today()}:** {options.why}",
     )
 
@@ -2187,7 +2715,8 @@ def accept(options: argparse.Namespace) -> int:
             raise DepbookError("Say why it doesn't count for us")
         until = {"until": parse_day(options.until)} if options.until else {}
         versions = {"versions": options.versions} if options.versions else {}
-        table[options.advisory] = until | versions | {"reason": options.reason}
+        places = {"in": parse_places(options.places)} if options.places else {}
+        table[options.advisory] = until | versions | places | {"reason": options.reason}
 
     return change_decision(options.package, change)
 
@@ -2236,10 +2765,21 @@ def set_fields(options: argparse.Namespace) -> int:
     copy = entry(find_project() / "book", key)
     if facts and not copy.exists():
         raise DepbookError(f"This project has no copy of the facts on {key}. Get one with sync, or start one with add")
-    if "versions" in decided:  # a new range is a new question
+    if decided.keys() & {"versions", "covers"}:  # more or other packages and versions are a new question
         decided |= {"status": "proposed", "date": today()}
+    for problem in filter(None, map(covers_problem, decided.get("covers", []))):
+        raise DepbookError(problem)
+    for parent in decided.get("via", []):
+        parse_package(parent)
     if decided:
-        change_decision(options.package, lambda decision: decision.update(decided))
+
+        def change(decision: Table) -> None:
+            if "status" in decided:
+                forget_yes(decision)
+            decision.update(decided)
+            forget_limits(decision)
+
+        change_decision(options.package, change)
     if facts:
         known, text = split_entry(copy)
         write_entry(copy, known | facts, text)
@@ -2554,7 +3094,10 @@ def build_parser() -> argparse.ArgumentParser:
     command("list", list_entries, "one line per package").add_argument(
         "text", nargs="?", default="", help="only lines containing this"
     )
-    command("check", check, "is this version approved, old enough, free of advisories and signs of a hijack", "package")
+    checking = command(
+        "check", check, "is this version approved, old enough, free of advisories and signs of a hijack", "package"
+    )
+    checking.add_argument("--in", dest="place", help="the folder or file that uses it")
     asking = command("advisories", advisories, "ask OSV and the projects' own feeds")
     asking.add_argument("packages", nargs="*", help="npm:vite@7.3.8 ... (default: every reviewed version here)")
     asking.add_argument("--used", action="store_true", help="every version the project uses, with all it brings along")
@@ -2579,16 +3122,31 @@ def build_parser() -> argparse.ArgumentParser:
     for each in (adding, approving):
         each.add_argument("--versions", action="append", help="a range, repeatable (default for add: that version)")
         each.add_argument("--why", help="text for the decision")
+    approving.add_argument("--by", help="who said yes")
+    approving.add_argument("--link", help="where that is written")
     command("reject", reject, "record the user's no", "package", "why")
     accepting = command("accept", accept, "an advisory or a warning that doesn't count for us", "package", "advisory")
     accepting.add_argument("reason", nargs="?")
     accepting.add_argument("--until", help="YYYY-MM-DD, from when it counts again")
     accepting.add_argument("--versions", action="append", help="a range, repeatable: it counts again for any other")
+    accepting.add_argument("--in", dest="places", action="append", help="a folder or file, repeatable: only there")
+    limiting = command("limit", limit, "approve a range only for some folders or files", "package", "versions")
+    limiting.add_argument("places", nargs="*")
+    pinning = command("pin", pin, "tie a decision to a file: its content, or a text in it", "package", "file")
+    pinning.add_argument("text", nargs="?", help="a version, digest or address (default: the whole file)")
+    tracing = command("origin", origin, "who brought it in, or last changed its version", "package")
+    tracing.add_argument("event", choices=("added", "updated"))
+    tracing.add_argument("--by", required=True)
+    tracing.add_argument("--why", required=True)
+    tracing.add_argument("--date", default="today", help="YYYY-MM-DD (default: today)")
+    tracing.add_argument("--from", dest="old", help="the version before")
+    tracing.add_argument("--to", dest="new", help="the version after")
+    tracing.add_argument("--link", help="the commit, pull request or ticket")
     reminding = command("remind", remind, "a note stale shows from that day on", "package", "day")
     reminding.add_argument("text", nargs="?")
     hurrying = command("early", early, "let one version skip the waiting time", "package")
     hurrying.add_argument("reason", nargs="?")
-    for each in (accepting, reminding, hurrying):
+    for each in (accepting, limiting, pinning, reminding, hurrying):
         each.add_argument("--drop", action="store_true", help="take it back")
     command("set", set_fields, "change fields of the facts or the decision", "package").add_argument(
         "values", nargs="+", metavar="name=value", help=f"one of: {', '.join(FACT_FIELDS | DECISION_FIELDS)}"

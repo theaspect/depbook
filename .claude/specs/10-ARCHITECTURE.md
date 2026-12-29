@@ -18,12 +18,13 @@ leave the book.
 
 1. **Packages and files:** names, TOML, entries.
 2. **Projects, and where facts come from:** the settings, groups, and which projects may be read.
-3. **Versions:** ranges in Maven's, npm's and pip's notation. Every comparison answers yes, no or can't tell.
+3. **Decisions:** families (`covers`) and places.
+4. **Versions:** ranges in Maven's, npm's and pip's notation. Every comparison answers yes, no or can't tell.
    Tags that count builds (`b7824`) compare with tags of the same letters only.
-4. **Advisories:** OSV and GitHub feeds, each answer kept apart.
-5. **The release:** its age and the warnings.
-6. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find.
-7. **Commands**, then the command line.
+5. **Advisories:** OSV and GitHub feeds, each answer kept apart, and the search for a package's repository.
+6. **The release:** its age and the warnings.
+7. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find.
+8. **Commands**, then the command line.
 
 ## How `audit` finds the versions
 
@@ -31,7 +32,11 @@ leave the book.
    version from the nearest lock file at its folder or above. When that file has several, those in the declared range.
 2. If the build files name only approved plugins and libraries, and the wrapper can be trusted, `run_gradle` runs the
    project's wrapper with `GRADLE_SCRIPT`. What it says replaces Gradle's lock files, since Gradle has read those itself.
-3. `judge` compares each declared version with its decision. What comes along is only searched for rejected packages.
+3. `judge` compares each declared version with its decision, in each place that uses it. What comes along is only searched
+   for rejected packages and for those held with `via`.
+4. `judge_pins` compares pinned files with what was approved, and looks for a pin on what pages load and what was copied.
+
+`decided_in` finds the entry that speaks for a package, its own or a family's: never look one up by its key alone.
 
 `GRADLE_SCRIPT` is an init script in a temporary folder:
 - It asks for `resolutionResult`, so Gradle fetches metadata and not the libraries. Plugins it fetches and runs.
@@ -47,4 +52,7 @@ leave the book.
 - **What is slow** is the network; the script itself takes 0.4 s (measured 2026-12-26, one run each):
   - `check npm:vite` 33 s: release dates are only in npm's full document, 39 MB for vite. A small package takes 3 s.
   - `check pypi:ruff` 9 s, and `advisories --used` 8 s for 3 packages: the sources are asked one after another.
+- Pages and Dockerfiles are read with regular expressions. An address put together in code isn't seen.
+- `advisories --used` is about 40% faster with 16 questions at a time than with 8 (2026-12-30, over a thousand npm
+  versions, one run each).
 - Maven repositories say nothing about publishers, install scripts or withdrawn versions.

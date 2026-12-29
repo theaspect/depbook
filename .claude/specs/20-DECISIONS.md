@@ -2,6 +2,57 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D031 — Only the first and the last change are kept (2026-12-30)
+
+`origin added` and `origin updated`, which `lint` demands with `require_origin`.
+*Why:* whom to ask about a package isn't who approved it. Rejected: a list of all changes, which git has.
+
+## D030 — Who said yes is recorded, and can be prescribed (2026-12-30)
+
+`approve --by --link`; with `approvers` nobody else's counts. A new approval forgets the old name.
+*Why:* in a team not everybody may approve everything, a skill for example. It is a record, not a protection: whoever can write the file
+can write the name.
+
+## D029 — What no package manager installs is pinned to a file (2026-12-30)
+
+`pin` keeps a file's digest or a text it must hold. `audit` finds images, minified files, jars and scripts from other sites by
+itself, and fails when no approved decision pins them.
+*Why:* a changed script on another site runs in every visitor's browser, and `audit` didn't mention it. Rejected: guessing the package from the
+file's name, since a wrong guess would look approved.
+
+## D028 — Places are folders and files (2026-12-30)
+
+`limit` and `accept --in` take paths. For Gradle it is the project that resolves the version, elsewhere the file that
+declares it. When nobody says where, a limited yes doesn't count.
+*Why:* one repository can hold an old application beside new ones. Rejected: a `.depbook` per folder, which would repeat all that they share.
+
+## D027 — `via` may name the parent's version (2026-12-30)
+
+`audit` says when the parent is gone or has another version, and doesn't fail.
+*Why:* nobody remembers why an override is there. Rejected: working out whether the parent's range now suffices, which only npm's lock file
+would tell.
+
+## D026 — Only what is held on purpose is judged when it comes along (2026-12-30)
+
+With `via` another version than approved fails `audit`; without it it is mentioned. Overrides in `package.json` count as
+declared.
+*Why:* a floor that slips brings its advisory back unseen. Rejected: judging every package with a decision, as Gradle's plugins bring
+older copies of what the project itself uses, tried on a real project.
+
+## D025 — A `*` in `covers` needs an owner before it (2026-12-30)
+
+`npm:@lit/*` and `maven:io.netty:*` can cover a family, `npm:lit-*` can't. An invalid pattern covers nothing.
+*Why:* whoever registers a free name would get an approval. Rejected: groups as entries of their own, a second kind of file for the
+same thing; taking all of a BOM, since it may name other publishers' packages.
+
+## D024 — The repository a registry names is asked too (2026-12-30)
+
+`advisories --used` looks up the GitHub repository of everything without one in our facts, and reads its feed. When GitHub's
+remaining calls don't suffice it asks none of them, and exits with 2.
+*Why:* GitHub's own database, which OSV takes from, is months behind the projects' feeds, and what comes along was asked about in OSV
+only. Rejected: a list of known repositories, which misses the next one; asking until GitHub refuses, which looks complete
+and isn't.
+
 ## D023 — A range without a fix isn't over at its end (2026-12-26)
 
 A version above `<= 1.5`, or above a bare `1.5`, is "can't tell" when no fix is named. `< 1.5` still ends there, `= 1.5` is that

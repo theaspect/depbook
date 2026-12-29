@@ -22,7 +22,7 @@ How the services depbook asks behave. Read it before changing a request, and add
   when it doesn't, and answers 404 for a commit it doesn't know. Short commits and tags work. With `per_page=1&page=2` it
   leaves out the changed files: 15 KB for 5046 commits of llama.cpp.
 - One advisory can list several packages, such as the project's forks, each with its own range.
-- Without a token it allows 60 calls an hour.
+- Without a token it allows 60 calls an hour, with a user's 5000. `/rate_limit` says how many are left, and costs none.
 
 **npm** (`registry.npmjs.org`)
 - Release dates are only in the full document of a package. vite's is 39 MB.
