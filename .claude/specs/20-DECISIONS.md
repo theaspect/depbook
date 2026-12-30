@@ -2,6 +2,92 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D043 — The project says what only warns (2026-12-30)
+
+`warn_only` lists kinds of problems for which `advisories` and `stale` print a warning and exit with 0. By default none. `check` doesn't read
+it. This replaces the shell code of D018, which let every exit 2 pass.
+*Why:* "no source" is permanent and "a hijacked action without a range" is urgent, and both were exit 2. Rejected: more exit
+codes, since 0, 1 and 2 are an interface; an option in the workflow, since a run by hand should say the same.
+
+## D042 — What fits into GitHub's limit is read and kept (2026-12-30)
+
+When it is too low, `advisories --used` reads as many feeds as it can, leaves some calls for the packages it knows by name, says
+how many are unread, and exits with 2. The workflow saves the cache also after a failure. This changes D024, which read none.
+*Why:* nothing read means nothing kept, so a large project never got through in Actions. Rejected: waiting an hour inside the
+run, which costs runner minutes.
+
+## D041 — Actions are asked about by name, and compared here (2026-12-30)
+
+`github:` packages are also looked up in OSV's `GitHub Actions`, without the version. An empty answer is clean when the commit has an
+`action.yml` in its root. A moving tag such as `v4` is judged by the first and last version it may stand for.
+*Why:* every action was "can't tell", so a weekly run always warned and nobody would have seen a real one. Rejected: asking with the version,
+as for npm, since OSV answers nothing for a hijacked one; an empty answer as clean for every repository, since nobody
+reviews llama.cpp there; accepting the warning for each action, which would hide the next one.
+
+## D040 — Speed is set by environment variables (2026-12-30)
+
+`DEPBOOK_PARALLEL` and `DEPBOOK_CACHE_MINUTES`, beside `DEPBOOK_CACHE`. A value that can't be used stops the command.
+*Why:* what suits a runner doesn't suit a laptop or a slow mirror. Rejected: settings in `config.toml`, which is the
+same on all machines; no upper limit, since GitHub refuses more than 100 questions at a time.
+
+## D039 — depbook runs the workflow it recommends (2026-12-30)
+
+The sample in `SKILL.md` checks each change, and twice a week what is new, with the answers kept by `actions/cache`.
+`dependencies.yml` is the same but for the script's path and the cache's commit. A test compares them. It replaces `scheduled.yml`
+of D016.
+*Why:* a sample nobody runs goes wrong unseen. depbook's three packages don't need the cache, the sample does. It is only in the
+job that can write nothing, never in `publish.yml`. Rejected: once a week, as GitHub deletes a cache unused for 7 days; `actions/checkout` in it, which each project would have to approve first;
+a second copy in the README, which would drift.
+
+## D038 — Answers are kept on the machine (2026-12-30)
+
+A feed is kept with its ETag. Within an hour it isn't asked about again; later GitHub answers 304 when nothing changed. Which repository a
+published version names is kept for good. An error is never hidden by what was kept.
+*Why:* a project with over a thousand versions needs ~1k of the 5,000 calls GitHub allows an hour, so a few runs used them up. A repeat
+takes a small part of that.
+Rejected: GraphQL, which has GitHub's reviewed advisories but not a repository's own; GitHub's whole database once a day, as it lacks those
+too; keeping feeds for a day, since the hijacked release found this morning is what one looks for; the project's folder, since the answers
+are the same for all projects and don't belong in git.
+
+## D037 — Private packages are named to nobody (2026-12-30)
+
+The setting `private` takes patterns, as `covers` does. A pattern that can't be read stops every command that reads the settings.
+*Why:* a question to a registry gives away the names of a company's own packages, and somebody could publish one under that name.
+Rejected: ignoring a bad pattern, which would send what it was meant to hide; leaving them out by the project's group, which
+build files don't always say.
+
+## D036 — `min_severity` shows what it doesn't count (2026-12-30)
+
+Every source must call the advisory less severe; an unknown severity counts.
+*Why:* a check that fails on each low one is ignored, and `npm audit --audit-level` is used the same way. Rejected: leaving them out, since
+nobody would know what the setting hides.
+
+## D035 — Gradle's cache can stand in for Gradle (2026-12-30)
+
+`advisories --gradle-cache` asks about all that Gradle has downloaded here, and `--from` about a list made elsewhere.
+*Why:* until every plugin is approved Gradle isn't run (D004), and then nobody asked about what its libraries bring. Rejected: using
+the cache without being told, since it holds other projects' versions and would report what this one doesn't use.
+
+## D034 — News is a filter by date (2026-12-30)
+
+`--since` keeps the advisories that any source published from that day on, and those without a date.
+*Why:* a daily look needs only what is new. Rejected: remembering the last run, a state per machine that CI doesn't have; reading GitHub's
+whole database for the window, since OSV has the same, malicious releases included, and answers by version.
+
+## D033 — A fix on our own line settles it (2026-12-30)
+
+A version inside a range isn't affected when it has the advisory's fix for its own line, such as 4.1. Of several fixes for one range,
+those for its major version will do. Below that fix nothing changes.
+*Why:* Netty writes `<= 4.2.15, fixed in 4.2.16` beside `>= 4.1.132, fixed in 4.1.136`, and 4.1.142 lies in the first. Rejected: for a
+fix in another range of the same major, since that range may be a different hole.
+
+## D032 — An advisory's range may be several (2026-12-30)
+
+`||`, spans such as `2.19.0 - 2.21.0`, and a comma after which the bounds start again (`< 5.2.9, >= 6.0.0 < 6.2.8`) are read as
+alternatives. Approvals don't get this.
+*Why:* ws writes its ranges so, and read as one range they hold for no version: each of its advisories looked harmless. Rejected: the
+same for approvals, where `<1, >=2` is a mistake and would approve nearly everything.
+
 ## D031 — Only the first and the last change are kept (2026-12-30)
 
 `origin added` and `origin updated`, which `lint` demands with `require_origin`.

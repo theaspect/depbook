@@ -67,7 +67,7 @@ jobs:
         run: |
           ${{ matrix.python }} --version
           ${{ matrix.python }} -m unittest
-      - name: Check depbook's own book, and that all it uses is approved
+      - name: Run it on this system, on its own book
         run: |
           ${{ matrix.python }} depbook.py lint
           ${{ matrix.python }} depbook.py audit

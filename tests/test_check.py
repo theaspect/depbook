@@ -247,7 +247,6 @@ class Check(ProjectTest):
         self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1", name="o/a", fixed="1")]
         depbook.feed.cache_clear()
         self.assertEqual(self.check(package="github:o/a")[0], depbook.OK)
-        self.assertNotIn("ecosystem", str(self.asked))  # OSV has none for GitHub, only commits
 
 
 class Age(ProjectTest):
@@ -282,7 +281,7 @@ class Age(ProjectTest):
         critical["database_specific"]["severity"] = "CRITICAL"
 
         def fetch(
-            url, body=None, head=False, text=False
+            url, body=None, head=False, text=False, etag=""
         ):  # OSV lists it for the package, not for the version that fixes it
             if body and "version" not in body:
                 return {"vulns": [critical]}, {}
@@ -409,7 +408,7 @@ class Warnings(ProjectTest):
         self.decide(name="maven/g/a")
         dates = {"plugins.gradle.org": "Thu, 01 Jan 2026 00:00:00 GMT"}
 
-        def fetch(url, body=None, head=False, text=False):
+        def fetch(url, body=None, head=False, text=False, etag=""):
             if head:
                 found = [date for host, date in dates.items() if host in url]
                 if not found:

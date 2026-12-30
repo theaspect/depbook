@@ -8,6 +8,7 @@
 | `.depbook/decisions/<ecosystem>/<package>.md` | Decisions | Never |
 | `.depbook/config.toml` | Settings that differ from `CONFIG` | No |
 | `.depbook/sync.json` | A digest of each entry at its last sync, to tell which side changed since | No |
+| `%LOCALAPPDATA%/depbook` or `~/.cache/depbook` | What feeds and registries answered, public data that can be deleted | Not in any repository |
 | `~/.depbook` | A file: the projects to read. Or a folder: the same, plus facts shared by a group | Not in any repository |
 
 An entry is a TOML header between two `+++` lines, then free text. Commands change the header, people the text. A key is
@@ -51,7 +52,9 @@ leave the book.
 - Gradle build files are read with regular expressions. A version put together in code can't be read, and is reported.
 - **What is slow** is the network; the script itself takes 0.4 s (measured 2026-12-26, one run each):
   - `check npm:vite` 33 s: release dates are only in npm's full document, 39 MB for vite. A small package takes 3 s.
-  - `check pypi:ruff` 9 s, and `advisories --used` 8 s for 3 packages: the sources are asked one after another.
+  - `check pypi:ruff` 9 s: the sources are asked one after another. `advisories --used` asks 16 at a time.
+- **Connections stay open,** one per thread and host (`ask`). 105 questions to npm took 3 to 4 s this way and 7 to 8 s with a new
+  connection each (2026-12-30, 16 at a time).
 - Pages and Dockerfiles are read with regular expressions. An address put together in code isn't seen.
 - `advisories --used` is about 40% faster with 16 questions at a time than with 8 (2026-12-30, over a thousand npm
   versions, one run each).

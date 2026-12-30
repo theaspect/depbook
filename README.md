@@ -48,12 +48,14 @@ The commands exit with 0 for fine, 1 for no and 2 for can't tell, and need only 
 python .claude/skills/depbook/depbook.py lint              # offline, also good before each commit
 python .claude/skills/depbook/depbook.py audit             # is everything the project uses approved
 python .claude/skills/depbook/depbook.py advisories --used # every version in use, with all it brings along
+python .claude/skills/depbook/depbook.py advisories --used --since 2026-12-01 # only what was published since
 ```
 
 Run `lint` and `audit` on each pull request. Run `advisories --used` and `stale` on a schedule: a new advisory shouldn't
-fail somebody's unrelated change. The skill has a
-[workflow for that](https://github.com/theaspect/depbook/blob/main/SKILL.md#on-a-schedule), so you can ask your agent to
-set it up.
+fail somebody's unrelated change. On GitHub, copy the
+[sample workflow](https://github.com/theaspect/depbook/blob/main/SKILL.md#in-github-actions), or ask your agent to set it up.
+It does both, and keeps the answers between runs with one action, GitHub's own `actions/cache`. depbook
+[checks itself](https://github.com/theaspect/depbook/actions/workflows/dependencies.yml) with the same one.
 
 They read npm, Python, Gradle, GitHub Actions and Dockerfiles, and find copied files and scripts loaded from other sites.
 

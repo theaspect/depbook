@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decisions on many packages, for some places, on files no package manager installs, and who made them."""
 
+import time
+from unittest import mock
+
 import depbook
 from tests.support import DECISION, feed_advisory, osv_advisory
 from tests.test_usage import Usage as UsageTest
@@ -100,9 +103,12 @@ class Decisions(UsageTest):
         }
         self.says(depbook.NO, "npm/b@1.4.1: 1", "advisories", "--used")
         self.says(depbook.NO, "GHSA-1", "advisories", "npm:b@1.4.1")
-        self.sources["rate_limit"] = {"resources": {"core": {"remaining": 0}}}
-        self.says(depbook.UNSURE, "Set GITHUB_TOKEN", "advisories", "--used")
-        del self.sources["rate_limit"]
+        self.lock(b="1.4.1", c="1.4.1")
+        self.sources["registry.npmjs.org/c/1.4.1"] = {"repository": "o/c"}
+        self.sources = {"registry.npmjs.org/c/1.4.1": {"repository": "o/c"}, **self.sources}
+        with mock.patch.dict(depbook.GITHUB, {"left": 0, "until": time.time() + 60}):
+            self.says(depbook.NO, "1 of 2 projects' own feeds weren't read", "advisories", "--used")
+        self.lock(b="1.4.1")
         depbook.feed.cache_clear()
         self.sources["o/b/security-advisories"] = OSError("offline")
         self.says(depbook.UNSURE, "no answer from the feeds of o/b", "advisories", "--used")

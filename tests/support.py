@@ -4,10 +4,12 @@
 
 import contextlib
 import datetime
+import http.client
 import io
 import os
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -32,6 +34,7 @@ def osv_advisory(identifier, *aliases, fixed="1.5", name="a"):
         "aliases": list(aliases),
         "summary": "bad",
         "modified": "2026-01-02T00:00:00Z",
+        "published": "2026-01-01T00:00:00Z",
         "database_specific": {"severity": "MODERATE"},
         "affected": [{"package": {"name": name}, "ranges": [{"events": [{"introduced": "0"}, {"fixed": fixed}]}]}],
     }
@@ -44,6 +47,7 @@ def feed_advisory(identifier, affected, name="a", fixed="1.6"):
         "summary": "bad",
         "severity": "high",
         "updated_at": "2026-02-03",
+        "published_at": "2026-02-01T00:00:00Z",
         "vulnerabilities": [
             {"package": {"name": name}, "vulnerable_version_range": affected, "patched_versions": fixed}
         ],
@@ -71,17 +75,32 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(depbook.pom_text.cache_clear)
         for patch in (
             mock.patch.object(depbook, "fetch", self.fetch),
-            mock.patch.dict(os.environ, {"DEPBOOK_HOME": str(self.home)}),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "DEPBOOK_HOME": str(self.home),
+                    "GRADLE_USER_HOME": str(root / "gradle"),
+                    "DEPBOOK_CACHE": str(root / "cache"),
+                },
+            ),
+            mock.patch.dict(depbook.GITHUB, {"left": None, "until": 0.0}),
         ):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fetch(self, url, body=None, head=False, text=False):
+    def fetch(self, url, body=None, head=False, text=False, etag=""):
         self.asked.append((url, body))
         if url.endswith("/repos/o/a"):
             return self.repository, {}
         if "/commits/refs/tags/" in url:
             return {"sha": "c" * 40}, {}
+        if "raw.githubusercontent.com" in url:  # an action.yml, which a repository has only when a test says so
+            answer = self.sources.get(
+                "action.yml", urllib.error.HTTPError(url, 404, "", http.client.HTTPMessage(), None)
+            )
+            if isinstance(answer, Exception):
+                raise answer
+            return None, {}
         for source, answer in self.sources.items():
             if source not in url:
                 continue

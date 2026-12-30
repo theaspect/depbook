@@ -26,7 +26,10 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `show npm:vite` | The decision and the facts |
 | `list [text]` | One line per package, only those containing the text |
 | `advisories [npm:vite@7.3.7 ...]` | What each source says. Without a package: every `reviewed` version here. What this project accepted is marked, and doesn't count |
-| `advisories --used` | The same for every version the project uses, with all it brings along |
+| `advisories --used [--in web/package-lock.json]` | The same for every version the project uses, with all it brings along; or only for what that folder or file names, without running Gradle |
+| `advisories --from <file>` | The same for every version in a list, one `maven:g:a@1.2` a line. `-` reads it from the input |
+| `advisories --gradle-cache` | The same for every version Gradle has downloaded on this machine, for any project |
+| `advisories ... --since 2026-12-01` | Only the advisories published from that day on |
 | `stale` | Reminders that are due, old facts, waiting proposals, expired acceptances. By date, offline |
 
 **Check the whole project** (same exit codes)
@@ -224,8 +227,9 @@ Maven repositories publish none of the first four. No warning isn't proof that a
 ## Advisory sources
 
 `check` and `advisories` ask every source and show each one's answer. They never settle a contradiction:
-- **OSV:** npm, Maven and PyPI by version, `github:` by commit: the version itself, or the one its tag points to. "Lists
-  nothing for commit" isn't clean: it says that about repositories it doesn't know too. OSV can lag weeks behind a project, or never list its advisory.
+- **OSV:** npm, Maven and PyPI by version. A `github:` package by commit, the version itself or the one its tag points to, and
+  by its name in OSV's list of GitHub Actions. For an action "none" is clean, as for npm. For any other repository "lists
+  nothing for commit" isn't: it says that about repositories it doesn't know too. OSV can lag weeks behind a project, or never list its advisory.
 - **The project's own feed:** the Security tab of the GitHub `repository`. Without one in our facts, also for all that comes
   along, it is the repository the npm entry, the PyPI links or the POM name. When advisories are published in another
   repository, add it to `feeds` as `https://github.com/owner/repo`. The feed of a `github:` package is its own
@@ -251,9 +255,38 @@ How to read the answer:
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
 - **"No registry has ..." isn't clean:** OSV says "none" about a misspelled name too. A package from a private registry
   gets it as well: OSV can't know it.
-- Set `GITHUB_TOKEN` (such as `gh auth token` prints) for `advisories --used`: it asks GitHub once for each project in use, and
-  without a token GitHub allows 60 calls an hour. When they don't suffice it reads none of the feeds found that way, says so, and
-  exits with 2. With over a thousand packages it takes minutes.
+- Set `GITHUB_TOKEN` (such as `gh auth token` prints) for `advisories --used`: it asks GitHub once for each project in use
+  (see GitHub's limits below). With over a thousand packages the first run takes minutes.
+- **Later runs are faster and hardly use GitHub's limit.** What the feeds said is kept on this machine for an hour, in
+  `%LOCALAPPDATA%/depbook`, `$XDG_CACHE_HOME/depbook` or `~/.cache/depbook` (another folder with `DEPBOOK_CACHE`). After that GitHub is
+  asked whether it changed, which doesn't count against the limit when it didn't. In CI keep that folder between runs. Deleting it is
+  safe.
+- **Speed** depends on the machine, so environment variables set it, also under `env:` in a workflow: `DEPBOOK_PARALLEL` is how
+  many questions are asked at a time (16, from 1 to 64), and `DEPBOOK_CACHE_MINUTES` how long a feed's answer is taken without
+  asking again (60). With `0` it always asks: for the day a release was hijacked. Ask fewer at a time when a registry
+  or a mirror refuses.
+
+**GitHub's limits:**
+
+| Who asks | Calls an hour |
+| --- | --- |
+| Without a token | 60 for the address, which a runner shares with strangers |
+| `GITHUB_TOKEN` in GitHub Actions | 1,000 for the repository, all its workflows together |
+| The same in GitHub Enterprise Cloud | 15,000 |
+| A user's own token | 5,000 for the user, all their tools together |
+
+- **Also 900 a minute and 100 at a time,** whoever asks. An answer takes about a second, so with `DEPBOOK_PARALLEL` above 16 a
+  project with hundreds of packages can reach the first. Refused calls are "no answer", exit 2, never clean.
+- **An answer that hasn't changed costs nothing,** which is what the kept answers are for.
+- **When the limit is too low for all projects** it reads what it can, says how many are left, and exits with 2. The next run
+  within a week goes on from there, as an answer that was kept costs nothing. So more than 1,000 projects in Actions take two runs an hour
+  apart, the first time.
+- **`[MALWARE]`:** this very release is malicious. Whoever installed it has to replace the credentials on that machine.
+- **`--since` shows what is new, not what is clean.** It leaves out older advisories and what can't be told about them. GitHub and
+  OSV may add an advisory weeks after the day it gives as published, so run `--used` without it from time to time.
+- **`--gradle-cache` is for when Gradle can't be run.** The cache also has versions of other projects and of the past, so a hit is a
+  lead: look whether this project resolves that version. Together with `--used` it adds what the files name.
+- **After regenerating one lock file** `advisories --used --in <that file>` checks it alone.
 - **"Only OSV was asked"** names those without a known GitHub repository. Look for theirs by hand, and `add` them with
   `feeds` when they matter.
 
@@ -262,45 +295,94 @@ How to read the answer:
 Run `stale` and `advisories --used`. For what they list, or on request: look the facts up again. If something that matters
 changed (advisories, maintainers, license, archived), rewrite it and tell the user. Then `set checked=today` and `sync`.
 
-### On a schedule
+### In GitHub Actions
 
-An advisory can appear on a day when nobody pushes, so a project needs both: `lint` and `audit` on each pull request, and
-`advisories --used` and `stale` every week. When a project on GitHub has no such workflow, propose this one to the user,
-as `.github/workflows/dependencies.yml`, and add it on their yes:
+An advisory can appear on a day when nobody pushes, so a project needs both: `lint` and `audit` on each change, and
+`advisories --used` and `stale` on a schedule. When a project on GitHub has no such workflow, propose this one to the user,
+as `.github/workflows/dependencies.yml`, and add it on their yes. depbook checks itself with the same one.
 
 ```yaml
 name: Dependencies
+
 on:
+  pull_request:
+  push:
+    branches: [main]
   schedule:
-    - cron: "17 6 * * 1" # Mondays, UTC
+    - cron: "17 6 * * 1,4" # Mondays and Thursdays, UTC: an unused cache lives 7 days
   workflow_dispatch:
-permissions:
-  contents: read
+
+permissions: {}
+
+concurrency: # a newer push makes the older run pointless
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  DEPBOOK: .claude/skills/depbook/depbook.py
+  DEPBOOK_PARALLEL: 16 # questions at a time; more may reach GitHub's 900 a minute
+  # With Gradle also the JDK of the project: in both jobs, before python3, JAVA_HOME="$JAVA_HOME_21_X64"
+
 jobs:
-  check:
+  approved: # on every change: is all that the project uses approved
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        name: Check out the commit
+        run: |
+          git init --quiet .
+          git fetch --quiet --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+      - name: The files are in order
+        run: python3 "$DEPBOOK" lint
+      - name: Everything in use is approved
+        if: ${{ !cancelled() }}
+        run: python3 "$DEPBOOK" audit
+
+  news: # by the calendar: a new advisory shouldn't fail somebody's unrelated change
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       GITHUB_TOKEN: ${{ github.token }} # without it the runners share 60 calls an hour
     steps:
-      - uses: actions/checkout@<approved commit> # <its version>
+      - *checkout
+      - name: What the sources said last time
+        uses: actions/cache/restore@<approved commit> # <its version>
+        with:
+          path: ~/.cache/depbook
+          key: depbook-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: depbook- # the latest one
       - name: Advisories on everything in use
-        run: |
-          code=0
-          python3 .claude/skills/depbook/depbook.py advisories --used || code=$?
-          if [ "$code" = 2 ]; then
-            echo "::warning::Some of it couldn't be checked: read the log"
-            exit 0
-          fi
-          exit "$code"
+        run: python3 "$DEPBOOK" advisories --used # config warn_only=... says what doesn't fail it
+        timeout-minutes: 15 # less than the job has, so that what it has learned is still kept
       - name: Facts to look up again
         if: ${{ !cancelled() }}
-        run: python3 .claude/skills/depbook/depbook.py stale
+        run: python3 "$DEPBOOK" stale
+      - name: Keep what they said, also after a failure, so that a new run goes on from there
+        if: always()
+        uses: actions/cache/save@<approved commit> # <its version>
+        with:
+          path: ~/.cache/depbook
+          key: depbook-${{ github.run_id }}-${{ github.run_attempt }} # a cache can't be changed, so a new one each time
 ```
 
-- **The checkout is a dependency too:** use the commit this project has approved, or `add` it and wait for the yes.
-- **Exit 2 only warns here,** since it often stays: many actions and C libraries publish no advisories anywhere. Always red,
-  the run would be ignored. Where `advisories --used` exits with 0 today, leave that part out, and 2 fails the run as well.
+- **Fit it to the project:** `main` is the default branch, or name those where its CI runs. What another workflow already runs can be
+  left out. A self-hosted runner needs Python 3.11 or newer.
+- **It has no `paths:` filter on purpose.** `lint` and `audit` take seconds without Gradle, and a filter that misses a kind of file they
+  read skips them without a word. Where Gradle makes them slow, filter only by what surely names no dependency:
+  `paths-ignore: ["docs/**/*.md"]`.
+- **The cache is an action,** so `add` it and wait for the yes, then `approve` its version and its commit. It holds only what the
+  sources said, in public, about the packages in use. For a few packages leave that step out, and run once a week.
+- **The checkout is none,** so there is nothing to approve. In a private repository `git fetch` can't read the commit: use
+  `actions/checkout`, approved as well, with `permissions: contents: read`.
+- **Warn or fail:** all but a clean answer fails the run. `config warn_only=no-source` makes that kind a warning on the run, with exit 0,
+  and so on for each kind under Settings. Ask the user which. `no-source` is the usual one: many C libraries and copied files have
+  none, and a run that is always red is ignored. Think twice about `unclear`: a hijacked action can be listed without a range.
+- **When it ran out of time or of GitHub's limit,** press "Re-run failed jobs" an hour later. The cache is saved after a failure
+  too, so it goes on where it stopped.
 - **Gradle** runs here too, with its rules above, and needs the project's JDK in `JAVA_HOME`. The runner has several, such as
   `JAVA_HOME_21_X64`: put `JAVA_HOME="$JAVA_HOME_21_X64"` before the command.
 - **After the push** start it once by hand, on the Actions page or with `gh workflow run dependencies.yml`, and read its log.
@@ -349,4 +431,7 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `require_origin` | false | Whether `lint` wants an `origin ... added` for each approved package |
 | `abandoned_days` | 730 | See `abandoned` above |
 | `licenses` | all | Those `lint` allows, by SPDX name: `config licenses=MIT licenses=Apache-2.0` |
+| `private` | none | Your own packages, never named to a registry or an advisory source: `config private=maven:com.x.*:* private=npm:@x/*`. A `*` needs an owner, as in `covers`, and `com.x.*` leaves out `com.x` itself |
+| `min_severity` | none | `low`, `medium`, `high` or `critical`: an advisory that every source calls less severe is shown and doesn't count |
+| `warn_only` | none | What `advisories` and `stale` only warn about, with exit 0: `affected`, `unclear` (an advisory that may be about our version), `no-answer` (a source failed, or GitHub's limit), `no-source`, `unread` (a file or lock file is missing, Gradle didn't run), `stale` |
 | `private_words` | none | Regular expressions `lint` looks for in facts, such as ticket numbers and project names |

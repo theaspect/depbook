@@ -25,9 +25,12 @@ import io
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 import typing
 import urllib.error
@@ -39,7 +42,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.4.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.5.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -70,6 +73,19 @@ CONFIG = {
     "pin_images": True,  # whether audit wants Docker images pinned by digest
     "approvers": {},  # an ecosystem -> who alone may approve there, in writing
     "require_origin": False,  # whether lint wants to know who brought in each approved package
+    "private": [],  # packages of our own, as patterns: their names are never sent to a registry or an advisory source
+    "min_severity": "",  # advisories below it are shown and don't count; empty counts all
+    "warn_only": [],  # PROBLEMS that advisories and stale only warn about, instead of failing
+}
+SEVERITIES = ("low", "medium", "high", "critical")
+# What advisories and stale can end with: the exit code, and what it means
+PROBLEMS = {
+    "affected": (NO, "a version in use has an advisory"),
+    "stale": (NO, "something needs another look"),
+    "unclear": (UNSURE, "an advisory may be about a version in use"),
+    "no-answer": (UNSURE, "a source didn't answer"),
+    "no-source": (UNSURE, "for a package no source is known"),
+    "unread": (UNSURE, "not everything the project uses could be read"),
 }
 
 # What the set command may change, by the file it is in. A field's example value gives its type
@@ -273,6 +289,13 @@ def own_config(project: Path) -> Table:
 
 def load_config(project: Path | None) -> Table:
     own = own_config(project) if project else {}
+    for problem in own.get("warn_only", []):
+        if problem not in PROBLEMS:
+            raise DepbookError(f"warn_only takes {', '.join(PROBLEMS)}, not {problem}")
+    if own.get("min_severity") and own["min_severity"] not in SEVERITIES:
+        raise DepbookError(f"min_severity takes one of {', '.join(SEVERITIES)}, not {own['min_severity']}")
+    for problem in filter(None, map(pattern_problem, own.get("private", []))):  # it would match nothing, and send names
+        raise DepbookError(f"The setting private: {problem}")
     return CONFIG | own | {"osv_ecosystems": CONFIG["osv_ecosystems"] | own.get("osv_ecosystems", {})}
 
 
@@ -330,33 +353,41 @@ def sources(project: Path | None, config: Table) -> list[tuple[str, Path]]:
     return sorted(found, key=lambda source: source[1] != shared_book(config))
 
 
-def find_facts(project: Path | None, config: Table, key: str) -> tuple[str, Path] | tuple[None, None]:
-    """Where the package's facts are: (whose, path), the project's own first; (None, None) when nowhere."""
+Books = list[tuple[str, Path]]
+
+
+def find_facts(
+    project: Path | None, config: Table, key: str, others: Books | None = None
+) -> tuple[str, Path] | tuple[None, None]:
+    """Where the package's facts are: (whose, path), the project's own first; (None, None) when nowhere.
+    others: the sources, for who asks about many packages."""
     own = [("this project", project / "book")] if project else []
-    for name, folder in own + sources(project, config):
+    for name, folder in own + (sources(project, config) if others is None else others):
         if entry(folder, key).exists():
             return name, entry(folder, key)
     return None, None
 
 
-def facts_of(project: Path | None, config: Table, key: str) -> Table:
-    path = find_facts(project, config, key)[1]
+def facts_of(project: Path | None, config: Table, key: str, others: Books | None = None) -> Table:
+    path = find_facts(project, config, key, others)[1]
     return header(path) if path else {}
 
 
 # --- Decisions: which one speaks for a package, and where it holds
 
 
-def facts_for(project: Path | None, config: Table, decisions: dict[str, Table], key: str) -> Table:
+def facts_for(
+    project: Path | None, config: Table, decisions: dict[str, Table], key: str, others: Books | None = None
+) -> Table:
     """The package's own facts, else those of the entry that covers it."""
-    return facts_of(project, config, key) or facts_of(project, config, decided_in(decisions, key))
+    return facts_of(project, config, key, others) or facts_of(project, config, decided_in(decisions, key), others)
 
 
 def load_decisions(project: Path) -> dict[str, Table]:
     return {key: header(entry(project / "decisions", key)) for key in keys(project / "decisions")}
 
 
-def covers_problem(pattern: str) -> str:
+def pattern_problem(pattern: str) -> str:
     """A wildcard may stand only where one publisher owns all the names: anybody can publish npm's lit-something."""
     ecosystem, _, name = pattern.partition(":")
     owned = {
@@ -370,9 +401,9 @@ def covers_problem(pattern: str) -> str:
     except DepbookError as error:
         return str(error)
     if "@" in name[1:]:
-        return f"covers {pattern}: leave the version out"
+        return f"{pattern}: leave the version out"
     if "*" in name and not re.fullmatch(owned.get(ecosystem, r"(?!)"), name):
-        return f"covers {pattern}: a * needs an owner before it, as in maven:io.netty:* or npm:@lit/*"
+        return f"{pattern}: a * needs an owner before it, as in maven:io.netty:* or npm:@lit/*"
     return ""
 
 
@@ -384,9 +415,13 @@ def decided_in(decisions: dict[str, Table], key: str) -> str:
         (len(pattern), other)
         for other, decision in decisions.items()
         for pattern in decision.get("covers", [])
-        if not covers_problem(pattern) and fnmatch.fnmatchcase(key, pattern_key(pattern))
+        if not pattern_problem(pattern) and fnmatch.fnmatchcase(key, pattern_key(pattern))
     ]
     return max(matching)[1] if matching else key
+
+
+def is_private(key: str, config: Table) -> bool:
+    return any(fnmatch.fnmatchcase(key, pattern_key(pattern)) for pattern in config["private"])
 
 
 def pattern_key(pattern: str) -> str:
@@ -488,8 +523,59 @@ def in_range(version: str, spec: str) -> bool | None:
 
 
 def fixes_in(patched: str) -> list[str]:
-    """'>= 1.5.2, 2.0.1' -> ['1.5.2', '2.0.1']"""
-    return [fix.strip(" >=") for fix in patched.split(",") if fix.strip(" >=")]
+    """'>= 1.5.2, 2.0.1' -> ['1.5.2', '2.0.1']; others write 1.5.2; 2.0.1 or ^1.5.2 || ^2.0.1"""
+    fixes = [fix.strip(" >=^~") for fix in re.split(r"[,;]|\|\||(?<=\d)\s+(?=v?\d)", patched)]
+    return [fix for fix in fixes if fix]
+
+
+def alternatives(spec: str) -> list[str]:
+    """An advisory's range as ranges that bounds can read, one of which must hold. People write them by hand:
+    "10 <10.2.1 || 3 <3.1.3", "2.19.0 - 2.21.0", "< 5.2.9, >= 6.0.0 < 6.2.8". What can't be read stays as it is.
+
+    Not for approvals: there "<1, >=2" is a mistake, and must not approve nearly everything.
+    """
+    spec = spec.replace("\u2264", "<=").replace("\u2265", ">=").replace("=<", "<=")
+    spec = re.sub(r"(?<=[\w.])\s+and\s+(?=[<>=])", ", ", spec)
+    spec = re.sub(r"(?<![\w.-])v?(\d[\w.-]*)\s+-\s+v?(\d[\w.-]*)", r">=\1 <=\2", spec)
+    found = []
+    for part in map(str.strip, re.split(r"\|\||;", spec)):
+        line = re.fullmatch(r"(\d+(?:\.\d+)*)\s*(<=?\s*(\d[\w.]*))", part)
+        if line and line[3].startswith(f"{line[1]}."):  # "10 <10.2.1": of the versions 10
+            part = f">={line[1]}, {line[2]}"
+        clauses = [clause for clause in re.split(r"\s*,\s*|(?<=\w)\s*(?=[<>=])", part) if clause]
+        is_mixed = re.match(r"[^<>=,]+\s[<>=]", part)  # "4.1.91 <= 4.1.117" may mean anything
+        if is_mixed or not all(bounds(clause) for clause in clauses):
+            found.append(part)
+            continue
+        ranges, end = [[]], ""
+        for clause in clauses:
+            operator, bound = (bounds(clause) or [("", "")])[0]
+            is_bare = not re.match(r"[<>=!]", clause)
+            follows_bare = ranges[-1] and not re.match(r"[<>=!]", ranges[-1][-1])
+            # Nothing is below 5.2.9 and above 6.0.0, so a new range starts there
+            is_past = operator.startswith(">") and end and holds(bound, ">=", end)
+            if ranges[-1] and (is_bare or follows_bare or is_past):
+                ranges.append([])
+                end = ""
+            ranges[-1].append(clause)
+            end = bound if operator.startswith("<") else end
+        found += [",".join(each) for each in ranges]
+    return found
+
+
+def has_own_fix(version: str, spec: str, patched: str, elsewhere: str) -> bool:
+    """Whether the version has the fix made for its own line, 4.1 of 4.1.142: projects write "<= 4.2.15, fixed in 4.2.16"
+    and mean 4.2 only. Of several fixes for one range, those for its major version will do."""
+    ours, fixes = number(version), fixes_in(patched)
+    if not ours or ours[1] or not fixes:
+        return False
+
+    def of_our(length: int, candidates: list[str]) -> list[str]:
+        start = (*ours[0], 0)[:length]
+        return [fix for fix in candidates if (there := number(fix)) and (*there[0], 0)[:length] == start]
+
+    own = of_our(2, fixes_in(elsewhere) or fixes) or (of_our(1, fixes) if len(fixes) > 1 and spec.strip() else [])
+    return bool(own) and all(holds(version, ">=", fix) for fix in own)
 
 
 def is_affected(version: str, spec: str, patched: str, elsewhere: str = "") -> bool | None:
@@ -497,6 +583,12 @@ def is_affected(version: str, spec: str, patched: str, elsewhere: str = "") -> b
 
     elsewhere: the fixes in all lines of the advisory, for a line that names none.
     """
+    answers = [is_affected_in(version, each, patched, elsewhere) for each in alternatives(spec)]
+    answer = together(answers, all_of=False)
+    return False if answer is not False and has_own_fix(version, spec, patched, elsewhere) else answer
+
+
+def is_affected_in(version: str, spec: str, patched: str, elsewhere: str) -> bool | None:
     found = bounds(spec) or []
     fixes = fixes_in(patched)
     reached = {holds(version, ">=", fix) for fix in fixes}
@@ -563,6 +655,84 @@ def osv_commit_reports(url: str, repository: str, commit: str) -> list[Table]:
     return reports
 
 
+ACTIONS = "GitHub Actions"  # OSV's name for that ecosystem
+
+
+def action_reports(url: str, repository: str, version: str) -> list[Table]:
+    """What one OSV database lists for a GitHub action, compared here: asked with a version, OSV answers nothing at all."""
+    stated = fetch_if_changed(f"{GITHUB_API}repos/{repository}")[0].get("full_name") or repository
+    reports = {}
+    for name in sorted({repository, stated, stated.lower()}):  # OSV minds the case, and doesn't know of a new name
+        for advisory in osv_query(url, {"package": {"ecosystem": ACTIONS, "name": name}}):
+            lines = [
+                line
+                for affected in advisory.get("affected", [])
+                if (affected.get("package") or {}).get("ecosystem") == ACTIONS and affected["package"]["name"] == name
+                for line in action_ranges(affected)
+            ]
+            if not lines:
+                continue
+            elsewhere = ",".join(patched for _, patched in lines)
+            verdicts = [is_action_affected(version, spec, patched, elsewhere) for spec, patched in lines]
+            reports[advisory["id"]] = osv_report(advisory, affected_ranges(advisory, name)) | {
+                "affected": together(verdicts, all_of=False)
+            }
+    return list(reports.values())
+
+
+def affected_ranges(advisory: Table, name: str) -> list[Table]:
+    return [
+        versions
+        for affected in advisory.get("affected", [])
+        if affected.get("package", {}).get("name") == name
+        for versions in affected.get("ranges", [])
+        if versions.get("type") != "GIT"
+    ]
+
+
+def action_ranges(affected: Table) -> list[tuple[str, str]]:
+    """OSV's events as (range, fix), the way a project's own feed writes them."""
+    # Where nothing was fixed, the end of the range is only here
+    known = (affected.get("database_specific") or {}).get("last_known_affected_version_range", "")
+    found = []
+    for versions in affected.get("ranges", []):
+        if versions.get("type") == "GIT":
+            continue
+        low = None
+        for event in versions.get("events", []):
+            if "introduced" in event:
+                low = event["introduced"]
+            elif "fixed" in event:
+                found.append((f">= {low or 0}, < {event['fixed']}", event["fixed"]))
+                low = None
+            elif "last_affected" in event:
+                found.append((f">= {low or 0}, <= {event['last_affected']}", ""))
+                low = None
+        if low is not None:
+            found.append((", ".join(filter(None, (f">= {low}", known))), ""))
+    return found or [(" || ".join(affected.get("versions", [])), "")]
+
+
+def is_action_affected(version: str, spec: str, patched: str, elsewhere: str) -> bool | None:
+    """v4 and v4.1 are tags that move, so they are judged by the first and the last version they may stand for."""
+    if version == spec or not re.fullmatch(r"v?\d+(\.\d+)?", version):
+        return is_affected(version, spec, patched, elsewhere)
+    missing = 2 - version.count(".")
+    ends = {is_affected(version + part * missing, spec, patched, elsewhere) for part in (".0", ".99999")}
+    return ends.pop() if len(ends) == 1 else None
+
+
+def is_action(repository: str, commit: str) -> bool:
+    for name in ("action.yml", "action.yaml"):
+        try:
+            fetch(f"https://raw.githubusercontent.com/{repository}/{commit}/{name}", head=True)
+            return True
+        except OSError as error:
+            if not is_missing(error):
+                raise
+    return False
+
+
 def osv_query(url: str, query: Table) -> list[Table]:
     found = []
     while True:
@@ -583,7 +753,7 @@ def osv_report(advisory: Table, ranges: list[Table]) -> Table:
         advisory.get("summary"),
         (advisory.get("database_specific") or {}).get("severity"),
         advisory.get("modified"),
-    )
+    ) | {"published": advisory.get("published")}
 
 
 @functools.cache  # several advisories ask about the same version
@@ -655,7 +825,7 @@ def feed_reports(repository: str, name: str, version: str) -> tuple[list[Table],
                 advisory.get("severity"),
                 advisory.get("updated_at"),
             )
-            | {"evidence": "; ".join(evidence)}
+            | {"evidence": "; ".join(evidence), "published": advisory.get("published_at")}
         )
     return reports, named
 
@@ -683,32 +853,164 @@ def report(
     }
 
 
+def feed_address(repository: str) -> str:
+    return f"{GITHUB_API}repos/{repository}/security-advisories?per_page=100"
+
+
 @functools.cache  # one repository serves many packages
 def feed(repository: str) -> list[Table]:
-    url = f"{GITHUB_API}repos/{repository}/security-advisories?per_page=100"
+    url = feed_address(repository)
     found = []
     while url:
-        page, headers = fetch(url)
+        page, headers = fetch_if_changed(url)
         found += page
         following = re.search(r'<([^>]+)>; rel="next"', headers.get("Link") or "")
         url = following[1] if following else None
     return found
 
 
-def fetch(url: str, body: Table | None = None, head: bool = False, text: bool = False) -> tuple[typing.Any, typing.Any]:
-    """The JSON answer, or its text, or None for head, and the headers. Only GitHub gets the token: without it, 60 calls an hour."""
-    headers = {"Content-Type": "application/json", "Accept": "application/vnd.pypi.simple.v1+json, application/json"}
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token and url.startswith(GITHUB_API):
-        headers["Authorization"] = f"Bearer {token}"
-    data = json.dumps(body).encode() if body else None
-    request = urllib.request.Request(url, data, headers, method="HEAD" if head else None)
+def kept_file(name: str) -> Path:
+    """Where an answer is kept on this machine, for all projects. Deleting the folder only costs time."""
+    home_folder = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    folder = Path(os.environ.get("DEPBOOK_CACHE") or Path(home_folder) / "depbook")
+    return folder / f"{hashlib.sha256(name.encode()).hexdigest()}.json"
+
+
+def recall(name: str) -> Table:
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            answer = None if head else response.read().decode(errors="replace") if text else json.load(response)
-            return answer, response.headers
+        kept = json.loads(kept_file(name).read_text(encoding="utf-8"))
+        return kept if kept["name"] == name else {}
+    except (OSError, ValueError, LookupError, TypeError):  # none, or cut short: then it is asked again
+        return {}
+
+
+def remember(name: str, answer: Table) -> None:
+    file = kept_file(name)
+    part = file.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        part.write_text(json.dumps(answer | {"name": name}), encoding="utf-8")
+        part.replace(file)  # whole or not at all
+    except OSError:  # a full disk, or another depbook reads it right now
+        part.unlink(missing_ok=True)
+
+
+def from_environment(name: str, default: int, least: int, most: int) -> int:
+    """What depends on the machine, not on the project."""
+    text = os.environ.get(name) or str(default)
+    if not text.isdecimal() or not least <= int(text) <= most:
+        raise DepbookError(f"{name} takes a number from {least} to {most}, not {text}")
+    return int(text)
+
+
+def pool_of_threads() -> concurrent.futures.ThreadPoolExecutor:
+    """For questions to the sources. GitHub refuses more than 100 at a time."""
+    return concurrent.futures.ThreadPoolExecutor(from_environment("DEPBOOK_PARALLEL", 16, 1, 64))
+
+
+def fetch_if_changed(url: str) -> tuple[typing.Any, typing.Any]:
+    """The answer, at most DEPBOOK_CACHE_MINUTES old. After that it is asked again, and when nothing changed GitHub says
+    so and doesn't count the call."""
+    # A new advisory waits longer than an hour for somebody to run depbook
+    minutes = from_environment("DEPBOOK_CACHE_MINUTES", 60, 0, 1440)
+    kept = recall(url)
+    if kept and time.time() - kept.get("asked", 0) < minutes * 60:
+        return kept["answer"], {"Link": kept["link"]}
+    try:
+        answer, headers = fetch(url, etag=kept.get("etag", ""))
+    except urllib.error.HTTPError as error:
+        if error.code != 304 or not kept:
+            raise
+        remember(url, kept | {"asked": time.time()})
+        return kept["answer"], {"Link": kept["link"]}
+    if headers.get("ETag"):
+        kept = {"etag": headers["ETag"], "link": headers.get("Link"), "answer": answer, "asked": time.time()}
+        remember(url, kept)
+    return answer, headers
+
+
+# What GitHub last said about its limit. Its /rate_limit can't be trusted: on 2026-12-30 it said 4988 calls were left,
+# and every other answer said 0
+GITHUB: Table = {"left": None, "until": 0.0}
+
+
+def note_limit(headers: typing.Any) -> None:
+    if (headers.get("x-ratelimit-remaining") or "").isdecimal():
+        GITHUB["left"] = int(headers["x-ratelimit-remaining"])
+        GITHUB["until"] = float(headers.get("x-ratelimit-reset") or 0)
+
+
+def limit_ends() -> str:
+    return datetime.datetime.fromtimestamp(GITHUB["until"]).strftime("%H:%M")
+
+
+def fetch(
+    url: str, body: Table | None = None, head: bool = False, text: bool = False, etag: str = ""
+) -> tuple[typing.Any, typing.Any]:
+    """The JSON answer, or its text, or None for head, and the headers. Only GitHub gets the token: without it, 60 calls an hour."""
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/vnd.pypi.simple.v1+json, application/json",
+        "User-Agent": "depbook",  # GitHub refuses a request without one
+    }
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    is_github = url.startswith(GITHUB_API)
+    if is_github and GITHUB["left"] == 0 and time.time() < GITHUB["until"]:  # more calls would only prolong it
+        raise OSError(f"GitHub allows no more calls until {limit_ends()}")
+    if token and is_github:
+        headers["Authorization"] = f"Bearer {token}"
+    if etag:
+        headers["If-None-Match"] = etag
+    data = json.dumps(body).encode() if body else None
+    try:
+        content, answered = ask(url, data, headers, "HEAD" if head else "POST" if data else "GET")
+    except urllib.error.HTTPError as error:
+        if is_github:
+            note_limit(error.headers)
+        raise
     except http.client.HTTPException as error:  # such as an answer cut short
         raise OSError(f"{type(error).__name__}: {error}") from error
+    if is_github:
+        note_limit(answered)
+    return None if head else content.decode(errors="replace") if text else json.loads(content), answered
+
+
+KEPT = threading.local()  # each thread's open connections, by host
+
+
+@functools.cache
+def tls() -> ssl.SSLContext | None:
+    """For all connections, since reading the certificates takes 0.1 s. None behind a proxy, which only urllib handles."""
+    return None if urllib.request.getproxies() else ssl.create_default_context()
+
+
+def ask(url: str, data: bytes | None, headers: dict[str, str], method: str) -> tuple[bytes, http.client.HTTPMessage]:
+    """The answer and its headers. Keeps the connection open, as opening one takes longer than most answers. A proxy, a
+    redirect, or a connection that was closed meanwhile is left to urllib."""
+    address = urllib.parse.urlsplit(url)
+    if address.scheme == "https" and tls():
+        kept = vars(KEPT)
+        connection = kept.get(address.netloc) or http.client.HTTPSConnection(address.netloc, timeout=30, context=tls())
+        try:
+            path = urllib.parse.urlunsplit(("", "", address.path or "/", address.query, ""))
+            connection.request(method, path, data, headers)
+            response = connection.getresponse()
+            content = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            kept.pop(address.netloc, None)
+            connection.close()
+            if isinstance(error, TimeoutError):  # urllib would wait as long again
+                raise
+        else:
+            kept[address.netloc] = connection
+            if response.status == 304 or response.status >= 400:
+                body = io.BytesIO(content)
+                raise urllib.error.HTTPError(url, response.status, response.reason, response.headers, body)
+            if response.status < 300:
+                return content, response.headers
+    request = urllib.request.Request(url, data, headers, method=method)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return response.read(), response.headers
 
 
 def is_missing(error: Exception) -> bool:
@@ -762,6 +1064,9 @@ def pom_repository(name: str, version: str, urls: tuple[str, ...]) -> str:
 
 @functools.cache  # many modules share a parent
 def pom_text(name: str, version: str, urls: tuple[str, ...]) -> str:
+    group, artifact = name.split("/")
+    for path in (gradle_cache() / group / artifact / version).glob(f"*/{artifact}-{version}.pom"):
+        return path.read_text(encoding="utf-8", errors="replace")
     problems: list[OSError] = []
     for url in urls:
         try:
@@ -771,49 +1076,65 @@ def pom_text(name: str, version: str, urls: tuple[str, ...]) -> str:
     raise next((each for each in problems if not is_missing(each)), problems[0])
 
 
-def github_calls_left() -> int | None:
-    """How many more GitHub answers this hour; asking costs none. None when it doesn't say."""
-    try:
-        return int(fetch(f"{GITHUB_API}rate_limit")[0]["resources"]["core"]["remaining"])
-    except (OSError, ValueError, LookupError, TypeError):
-        return None
+def gradle_cache() -> Path:
+    """What Gradle has downloaded on this machine, for all projects: <group>/<artifact>/<version>/<hash>/<file>."""
+    return Path(os.environ.get("GRADLE_USER_HOME") or Path.home() / ".gradle") / "caches/modules-2/files-2.1"
 
 
-def find_feeds(wanted: dict[str, str], config: Table) -> tuple[dict[str, str], list[str]]:
-    """({key: repository}, notes) for {key: version}: whose repository is known and has answered. Hundreds of small
-    questions, so several at a time."""
+def find_feeds(wanted: dict[str, str], config: Table, reserve: int) -> tuple[dict[str, str], set[str], list[str]]:
+    """({key: repository}, unread keys, notes) for {key: version}: whose repository is known and has answered. Hundreds of
+    small questions, so several at a time. When GitHub's limit is too low for all, it reads what it can, and the next run
+    goes on from there. reserve: the calls that others will need."""
 
     def look_up(each: Keyed) -> tuple[str, str]:
+        name = f"repository of {'@'.join(each)}"  # what was published stays as it is
+        kept = recall(name).get("repository")
+        if kept:
+            return kept, ""
         try:
-            return repository_of(*each, config), ""
+            repository = repository_of(*each, config)
+            if repository:
+                remember(name, {"repository": repository})
+            return repository, ""
         except (OSError, ValueError) as error:  # a registry without it is a private package: no source, no failure
             return "", "" if is_missing(error) else f"{each[0]}: nobody said where its repository is ({error})"
 
-    def ask(repository: str) -> Exception | None:
-        try:
-            feed(repository)
-        except (OSError, ValueError) as error:
-            return error
-        return None
-
-    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+    with pool_of_threads() as pool:
         answers = dict(zip(wanted, pool.map(look_up, wanted.items()), strict=True))
         notes = [problem for _, problem in answers.values() if problem]
         repositories = sorted({repository for repository, _ in answers.values() if repository})
-        left = github_calls_left()
-        if left is not None and left < len(repositories):
+        fresh = [repository for repository in repositories if not recall(feed_address(repository))]
+        if fresh:
+            try_feed(fresh[0])  # its answer says how many calls are left
+        left, unread = GITHUB["left"], set()
+        if left is not None and left - reserve < len(fresh) - 1 and time.time() < GITHUB["until"]:
+            unread = set(fresh[1 + max(0, left - reserve) :])
             notes.append(
-                f"{len(repositories)} projects' own feeds weren't read: GitHub allows {left} more calls this hour. "
-                "Set GITHUB_TOKEN, or wait"
+                f"{len(unread)} of {len(repositories)} projects' own feeds weren't read: GitHub's limit is used up until "
+                f"{limit_ends()}. The others are kept, so run it again then"
+                + ("" if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") else ", or set GITHUB_TOKEN")
             )
-            return {}, notes
-        problems = dict(zip(repositories, pool.map(ask, repositories), strict=True))
+        asked = [repository for repository in repositories if repository not in unread]
+        problems = dict(zip(asked, pool.map(try_feed, asked), strict=True))
     failed = {repository: error for repository, error in problems.items() if error and not is_missing(error)}
     if failed:
-        notes.append(f"no answer from the feeds of {', '.join(failed)} ({next(iter(failed.values()))})")
-    return {
-        key: repository for key, (repository, _) in answers.items() if repository and not problems[repository]
-    }, notes
+        names = f"{', '.join([*failed][:5])}{f' and {len(failed) - 5} more' if len(failed) > 5 else ''}"
+        notes.append(f"no answer from the feeds of {names} ({next(iter(failed.values()))})")
+    read = {repository for repository, error in problems.items() if not error}
+    return (
+        {key: repository for key, (repository, _) in answers.items() if repository in read},
+        {key for key, (repository, _) in answers.items() if repository in unread or repository in failed},
+        notes,
+    )
+
+
+def try_feed(repository: str) -> Exception | None:
+    """Reads a feed for later. Returns its error, which comes again then."""
+    try:
+        feed(repository)
+    except (OSError, ValueError) as error:
+        return error
+    return None
 
 
 def feeds_of(key: str, facts: Table) -> tuple[list[str], list[str]]:
@@ -854,7 +1175,14 @@ def why_unknown(key: str, version: str, config: Table) -> str:
     return f"no registry has {version}, or none answered ({'; '.join(problems)}). Check the name and the version"
 
 
-def report_advisories(
+class Answer(typing.NamedTuple):
+    problems: set[str]  # of PROBLEMS
+    lines: list[str]
+    found: int  # how many advisories it lists
+    failed: bool  # whether a source didn't answer
+
+
+def look_up_advisories(
     key: str,
     version: str,
     facts: Table,
@@ -862,10 +1190,11 @@ def report_advisories(
     decision: Table,
     exists: bool = False,
     places: Collection[str] = (),
-) -> int:
-    """Asks every source and prints what each says. NO when any lists an advisory the decision doesn't accept, else UNSURE when
+    since: datetime.date | None = None,
+) -> Answer:
+    """What every source says. NO when any lists an advisory the decision doesn't accept, else UNSURE when
     a source failed, couldn't be compared, or none could answer. exists: we already know that this version does.
-    places: where the project uses it, for what is accepted only somewhere."""
+    places: where the project uses it, for what is accepted only somewhere. since: leaves out what was published before."""
     ecosystem, name = key.split("/")[0], name_of(key)
     answers, notes, failed = {}, [], False  # answers: source -> its reports
     if not facts.get("repository") and not feeds_of(key, facts)[0]:
@@ -891,12 +1220,13 @@ def report_advisories(
         source = urllib.parse.urlsplit(url).netloc
         try:
             commit = commit_of(name, version)
-            reports = osv_commit_reports(url, name, commit)
+            reports = osv_commit_reports(url, name, commit) + action_reports(url, name, version)
+            is_known = bool(reports) or is_action(name, commit)  # its reviewed list of actions is like npm's
         except (OSError, ValueError) as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
             continue
-        if reports:
+        if is_known:
             answers[source] = reports
         else:  # it says the same about a commit it has never seen, so this isn't "clean"
             notes.append(f"{source}: lists nothing for commit {commit[:12]}, and may not know this repository")
@@ -926,10 +1256,15 @@ def report_advisories(
         notes.append("the project's own feed: unknown, set repository or feeds in its book entry")
     notes += [f"read by hand: {page}" for page in pages]
 
-    groups, harmless = [], set()  # harmless: the names of what is fixed, and no source says that it affects us
+    lines, groups, harmless = (
+        [],
+        [],
+        set(),
+    )  # harmless: the names of what is fixed, and no source says that it affects us
     for group in same_advisory(answers):
         if any(each["affected"] is not False for _, each in group):
-            groups.append(group)
+            if not since or any(is_since(each["published"], since) for _, each in group):
+                groups.append(group)
         elif any(each["fixes"] for _, each in group):  # else its range may only end where somebody last looked
             harmless |= {name for _, each in group for name in each["names"]}
     acceptances = decision.get("accepted", {})
@@ -940,8 +1275,9 @@ def report_advisories(
             if name in harmless
         ]
     asked = ", ".join(answers) or "nobody could answer"
-    print(f"Advisories for {key}@{version}: {len(groups) or 'none'} (asked: {asked})")
-    verdicts = {OK if answers and not failed else UNSURE}
+    window = f" published since {since}" if since else ""
+    lines.append(f"Advisories for {key}@{version}: {len(groups) or 'none'}{window} (asked: {asked})")
+    problems = {"no-answer"} if failed else set() if answers else {"no-source"}
     for group in groups:
         identifier = min((each["id"] for _, each in group), key=lambda text: (not text.startswith("GHSA"), text))
         lapses = [
@@ -950,19 +1286,50 @@ def report_advisories(
             if any(name in each["names"] for _, each in group)
         ]
         is_accepted = "" in lapses
-        lines = [f"    {source}: {says(each)}" for source, each in group]
+        answered = [f"    {source}: {says(each)}" for source, each in group]
         silent = [source for source in answers if source not in {source for source, _ in group}]
-        lines += [f"    {source}: doesn't list it for this version" for source in silent]
+        answered += [f"    {source}: doesn't list it for this version" for source in silent]
         disagree = silent or any(each["affected"] is not True for _, each in group)
         marks = " [accepted]" if is_accepted else "".join(f" [{why}]" for why in lapses)
+        is_minor = is_below([each["severity"] for _, each in group], config["min_severity"])
+        marks += f" [below {config['min_severity']}]" if is_minor else ""
+        marks += " [MALWARE]" if any(name.startswith("MAL-") for _, each in group for name in each["names"]) else ""
         marks += " [SOURCES DISAGREE]" if disagree else ""
-        print(f"  {identifier}{marks} {next((each['summary'] for _, each in group if each['summary']), '')}")
-        print("\n".join(lines))
-        if not is_accepted:
-            verdicts.add(NO if any(each["affected"] for _, each in group) else UNSURE)
-    for note in notes:
-        print(f"  {note}")
-    return worst(verdicts)
+        lines.append(f"  {identifier}{marks} {next((each['summary'] for _, each in group if each['summary']), '')}")
+        lines += answered
+        if not is_accepted and not is_minor:
+            problems.add("affected" if any(each["affected"] for _, each in group) else "unclear")
+    lines += [f"  {note}" for note in notes]
+    return Answer(problems, lines, len(groups), failed)
+
+
+def is_since(published: str | None, since: datetime.date) -> bool:
+    """True also when nobody says when it was published."""
+    return not published or published[:10] >= since.isoformat()
+
+
+def is_below(severities: list[str], least: str) -> bool:
+    """Whether every source calls it less severe. An unknown severity isn't."""
+    ranks = [SEVERITIES.index(each) if each in SEVERITIES else len(SEVERITIES) for each in severities]
+    return bool(least) and max(ranks) < SEVERITIES.index(least)
+
+
+def print_answer(answer: Answer) -> set[str]:
+    print("\n".join(answer.lines))
+    return answer.problems
+
+
+def verdict_of(problems: Iterable[str]) -> int:
+    return worst({OK, *(PROBLEMS[problem][0] for problem in problems)})
+
+
+def conclude(problems: set[str], config: Table) -> int:
+    """The exit code, with a warning for each problem the project doesn't want to fail for."""
+    warned = problems & set(config["warn_only"])
+    for problem in sorted(warned):
+        mark = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "WARNING "
+        print(f"{mark}{problem}: {PROBLEMS[problem][1]}. Read the output above")
+    return verdict_of(problems - warned)
 
 
 def says(each: Table) -> str:
@@ -1285,15 +1652,13 @@ def exact_version(ecosystem: str, spec: str | None) -> str | None:
     return spec if number(spec) else None
 
 
-def project_files(root: Path, ignored: Iterable[str]) -> Iterator[Path]:
-    """The project's files, without build output, hidden folders but .github, submodules, or audit_ignore's."""
+def project_files(root: Path, ignored: Iterable[str]) -> Iterator[str]:
+    """The project's files as from its root, without build output, hidden folders but .github, submodules, or
+    audit_ignore's. Text, as Path is slow at making names: many seconds for thousands of files."""
     ignored = {each.replace("\\", "/").strip("/") for each in ignored}
-
-    def is_ours(path: Path) -> bool:
-        return path.relative_to(root).as_posix() not in ignored
-
     for folder, folders, files in os.walk(root):
-        here = Path(folder)
+        here, inside = Path(folder), folder[len(str(root)) :].replace("\\", "/").strip("/")
+        start = f"{inside}/" if inside else ""
         folders[:] = sorted(
             name
             for name in folders
@@ -1301,22 +1666,24 @@ def project_files(root: Path, ignored: Iterable[str]) -> Iterator[Path]:
             and name not in ("node_modules", "build", "dist", "target", "__pycache__")
             and not (here / name / ".git").exists()
             and not (here / name / "pyvenv.cfg").exists()
-            and is_ours(here / name)
+            and f"{start}{name}" not in ignored
         )
-        yield from (here / name for name in sorted(files) if is_ours(here / name))
+        yield from (f"{start}{name}" for name in sorted(files) if f"{start}{name}" not in ignored)
 
 
-def read_usage(project: Path, config: Table) -> Usage:
-    """What the project's files say. Runs nothing."""
+def read_usage(project: Path, config: Table, places: Collection[str] = ()) -> Usage:
+    """What the project's files say, or only those in some places. Runs nothing."""
     usage = Usage(project.parent)
-    for path in project_files(usage.root, config["audit_ignore"]):
-        reader = next((run for pattern, run in READERS if re.fullmatch(pattern, usage.name(path))), None)
+    for name in project_files(usage.root, config["audit_ignore"]):
+        if places and not is_in(name, places):
+            continue
+        reader = next((run for pattern, run in READERS if re.fullmatch(pattern, name)), None)
         if not reader:
             continue
         try:
-            reader(path, usage, config)
+            reader(usage.root / name, usage, config)
         except (DepbookError, ValueError, LookupError, TypeError, AttributeError, OSError) as error:
-            usage.notes.append(f"{usage.name(path)}: can't read it ({type(error).__name__}: {error})")
+            usage.notes.append(f"{name}: can't read it ({type(error).__name__}: {error})")
     usage.declared = [each for each in dict.fromkeys(usage.declared) if each.key not in usage.own]
     return usage
 
@@ -2070,57 +2437,121 @@ def outdated(usage: Usage, decisions: dict[str, Table], complete: set[str]) -> I
             yield f"{key}: its last recorded update is to {last}, and the project uses {' and '.join(sorted(now))}"
 
 
-def advisories_in_use(project: Path, config: Table, options: argparse.Namespace) -> int:
-    """Every version in the lock files and from Gradle, with all that comes along."""
-    usage, decisions = look_at_use(project, config, options)
+def releases_in_use(usage: Usage, elsewhere: Collection[str]) -> set[Keyed]:
+    """Every version the files and Gradle name. elsewhere: the packages whose versions another source gives."""
     releases = {(key, version) for _, _, versions in usage.locks for key, each in versions.items() for version in each}
+    locked = set(usage.places)
     for each in usage.declared:
         versions = {each.label} if number(each.label) else usage.versions_of(each)
-        releases |= {(each.key, version) for version in versions}
-        if not versions:
+        for release in {(each.key, version) for version in versions}:
+            releases.add(release)
+            if release not in locked:
+                usage.places.setdefault(release, set()).add(each.source)
+        if not versions and each.key not in elsewhere:
             usage.notes.append(f"{each.key}: nothing says which version is used ({each.source})")
-    for ecosystem in sorted({each.key.split("/")[0] for each in usage.declared} & {"npm", "pypi", "maven"}):
-        if not any(name == ecosystem for name, _, _ in usage.locks):
-            usage.notes.append(f"{ecosystem}: no lock file, so what its packages bring along wasn't checked")
+    return releases
+
+
+def cached_releases() -> set[Keyed]:
+    folder = gradle_cache()
+    if not folder.is_dir():
+        raise DepbookError(f"Gradle has no cache in {folder}")
+    names = (path.relative_to(folder).parts for path in folder.glob("*/*/*") if path.is_dir())
+    return {parse_release(f"maven:{group}:{artifact}@{version}") for group, artifact, version in names}
+
+
+def listed_releases(file: str) -> set[Keyed]:
+    try:
+        lines = [line.strip() for line in (sys.stdin.read() if file == "-" else read(Path(file))).splitlines()]
+    except OSError as error:
+        raise DepbookError(f"Can't read {file}: {error}") from error
+    return {parse_release(line) for line in lines if line and not line.startswith("#")}
+
+
+def advisories_in_use(project: Path, config: Table, options: argparse.Namespace) -> int:
+    """Every version in the lock files and from Gradle, with all that comes along, and what else the options name."""
+    places, decisions, usage = parse_places(options.places or []), load_decisions(project), Usage(project.parent)
+    cached = cached_releases() if options.gradle_cache else set()
+    options.no_gradle = options.no_gradle or options.gradle_cache
+    if places:  # Gradle isn't run: what makes that unsafe may be in another place
+        usage = read_usage(project, config, places)
+    elif options.used:
+        usage, decisions = look_at_use(project, config, options)
+    releases = cached | releases_in_use(usage, {key for key, _ in cached})
+    releases |= listed_releases(options.file) if options.file else set()
+    if not releases and (places or not options.used):
+        raise DepbookError("No versions there, so nothing was asked")
+    locked = {name for name, _, _ in usage.locks} | ({"maven"} if cached else set())
+    for ecosystem in sorted(({each.key.split("/")[0] for each in usage.declared} & {"npm", "pypi", "maven"}) - locked):
+        usage.notes.append(f"{ecosystem}: no lock file, so what its packages bring along wasn't checked")
+    private = {release for release in releases if is_private(release[0], config)}
+    if private:
+        print(f"Private, so nobody was asked about: {', '.join(sorted({key for key, _ in private}))}")
+    others = sources(project, config)
+    facts = {key: facts_for(project, config, decisions, key, others) for key, _ in releases}
+    problems = report_releases(releases - private, usage, facts, config, decisions, options.since)
+    for note in unread(usage):
+        problems.add("unread")
+        print(f"UNSURE {note}")
+    return conclude(problems, config)
+
+
+def report_releases(
+    releases: set[Keyed],
+    usage: Usage,
+    facts: dict[str, Table],
+    config: Table,
+    decisions: dict[str, Table],
+    since: datetime.date | None,
+) -> set[str]:
+    """Prints what the sources have on any of them, and returns the problems."""
     known = [release for release in sorted(releases) if release[0].split("/")[0] in config["osv_ecosystems"]]
-    listed = set()
+    listed, notes = set(), []
     for url in config["osv_urls"] if known else []:
         try:
             listed |= osv_listed(url, known, config)
         except (OSError, ValueError) as error:
-            usage.notes.append(f"{urllib.parse.urlsplit(url).netloc}: no answer ({error})")
-    facts = {key: facts_for(project, config, decisions, key) for key, _ in releases}
+            notes.append(f"{urllib.parse.urlsplit(url).netloc}: no answer ({error})")
     wanted = {
         key: version for key, version in known if not facts[key].get("repository") and not feeds_of(key, facts[key])[0]
     }
-    found, notes = find_feeds(wanted, config)
-    usage.notes += notes
-    verdicts, quiet, silent = {OK}, 0, set()
+    own = {repository for key in facts.keys() - wanted.keys() for repository in feeds_of(key, facts[key])[0]}
+    # An action also needs its name, its commit and the search for its fix
+    reserve = len(own) + 5 * sum(key.startswith("github/") for key in facts)
+    found, unread_keys, more = find_feeds(wanted, config, reserve)
+    notes += more
+    silent, noisy = set(), []
     for key, version in sorted(releases):
         if key in found:
             facts[key] = facts[key] | {"repository": f"https://github.com/{found[key]}"}
         if (key, version) in known and (key, version) not in listed:
             has_source = bool(feeds_of(key, facts[key])[0])
             if not has_source or (key in found and not is_in_feed(found[key], key, version)):
-                quiet += 1
-                silent |= set() if has_source else {key}
+                silent |= set() if has_source or key in unread_keys else {key}
                 continue
-        decision = decisions.get(decided_in(decisions, key), {})
-        places = usage.places.get((key, version)) or {
-            each.source
-            for each in usage.declared
-            if each.key == key and version in (each.label, *usage.versions_of(each))
-        }
-        verdicts.add(  # exists: somebody installed it
-            report_advisories(key, version, facts[key], config, decision, exists=True, places=places)
-        )
-    print(f"{len(releases)} versions in use. For {quiet} of them no source had anything")
+        noisy.append((key, version))
+
+    def look_up(release: Keyed) -> Answer:
+        key, version = release
+        decision, places = decisions.get(decided_in(decisions, key), {}), usage.places.get(release, ())
+        # exists: somebody installed it
+        return look_up_advisories(key, version, facts[key], config, decision, exists=True, places=places, since=since)
+
+    with pool_of_threads() as pool:
+        # Packages of one repository, asked about at the same time, would each fetch its feed
+        list(pool.map(try_feed, {repository for key, _ in noisy for repository in feeds_of(key, facts[key])[0]}))
+        answers = dict(zip(noisy, pool.map(look_up, noisy), strict=True))
+    if since:  # not knowing whether an old version is clean isn't news
+        answers = {release: answer for release, answer in answers.items() if answer.found or answer.failed}
+    problems = set().union(*map(print_answer, answers.values()))
+    window = f" published since {since}" if since else ""
+    print(f"{len(releases)} versions in use. For {len(releases) - len(answers)} of them no source had anything{window}")
     if silent:
         print(f"Only OSV was asked, as no GitHub repository is known, about: {', '.join(sorted(silent))}")
-    for note in unread(usage):
-        verdicts.add(UNSURE)
+    for note in notes:
+        problems.add("no-answer")
         print(f"UNSURE {note}")
-    return worst(verdicts)
+    return problems
 
 
 def is_in_feed(repository: str, key: str, version: str) -> bool:
@@ -2195,6 +2626,9 @@ def check(options: argparse.Namespace) -> int:
     decision = decisions.get(owner, {})
     approved, why = approval(decision, version, *places)
     print(why if owner == key else f"{why}, by {owner}, which covers it")
+    if is_private(key, config):
+        print("Private here, so nobody was asked about it")
+        return worst({approved, UNSURE})
     facts, accepted = facts_for(project, config, decisions, key), accepted_here(decision, version, places)
     verdicts, release, problem = {approved}, Release(), ""
     try:
@@ -2215,7 +2649,8 @@ def check(options: argparse.Namespace) -> int:
             print(f"Project: no answer from github.com/{repository} ({error})")
             verdicts.add(UNSURE)
     exists = bool(release.published)
-    verdicts.add(report_advisories(key, version, facts, config, decision, exists, places))
+    answer = look_up_advisories(key, version, facts, config, decision, exists, places)
+    verdicts.add(verdict_of(print_answer(answer)))
     return worst(verdicts)
 
 
@@ -2266,26 +2701,37 @@ def approval(decision: Table, version: str, place: str = "") -> tuple[int, str]:
 
 
 def advisories(options: argparse.Namespace) -> int:
-    project = nearest_project() if options.packages and not options.used else find_project()
+    options.since = parse_day(options.since) if options.since else None
+    is_whole = options.used or options.gradle_cache or options.file
+    project = nearest_project() if options.packages and not is_whole else find_project()
     config = load_config(project)
-    if options.used:
+    if options.places and not options.used:
+        raise DepbookError("--in narrows --used: write both")
+    if is_whole:
         if options.packages:
-            raise DepbookError("--used asks about everything the project uses: leave the packages out")
+            raise DepbookError("--used, --from and --gradle-cache say what to ask about: leave the packages out")
         return advisories_in_use(find_project(), config, options)
     if options.packages:
         wanted = [parse_package(package) for package in options.packages]
     else:
         book = find_project() / "book"
         wanted = [(key, header(entry(book, key)).get("reviewed")) for key in keys(book)]
-    verdicts, decisions = {OK}, load_decisions(project) if project else {}
+    problems, decisions = set(), load_decisions(project) if project else {}
     for key, version in wanted:
         if not version:
             print(f"Advisories for {key}: no version to ask about")
-            verdicts.add(UNSURE)
+            problems.add("unread")
             continue
-        decision = decisions.get(decided_in(decisions, key), {})
-        verdicts.add(report_advisories(key, version, facts_for(project, config, decisions, key), config, decision))
-    return worst(verdicts)
+        if is_private(key, config):
+            print(f"Advisories for {key}@{version}: private here, so nobody was asked")
+            problems.add("no-source")
+            continue
+        decision, facts = decisions.get(decided_in(decisions, key), {}), facts_for(project, config, decisions, key)
+        answer = look_up_advisories(key, version, facts, config, decision, since=options.since)
+        if options.since and not answer.found and not answer.failed:  # as for --used: what is old isn't news
+            answer = answer._replace(problems=set())
+        problems |= print_answer(answer)
+    return conclude(problems, config)
 
 
 def stale(options: argparse.Namespace) -> int:
@@ -2314,7 +2760,7 @@ def stale(options: argparse.Namespace) -> int:
         if decision.get("status") == "proposed" and (today() - decision["date"]).days > config["proposed_days"]:
             findings.append(f"{key}: proposed {decision['date']}, still waiting for a yes or a no")
     print("\n".join(findings) or "Nothing is stale")
-    return NO if findings else OK
+    return conclude({"stale"} if findings else set(), config)
 
 
 SECRETS = (
@@ -2414,7 +2860,7 @@ def lint_decision(decision: Table) -> list[str]:
             problems.append(f"accepted {name}: can't read its versions, a list of ranges")
         elif "in" in terms and not is_list_of_places(terms["in"]):
             problems.append(f"accepted {name}: in is a list of folders or files")
-    problems += [problem for problem in map(covers_problem, decision.get("covers", [])) if problem]
+    problems += [f"covers {each}" for each in map(pattern_problem, decision.get("covers", [])) if each]
     for parent in decision.get("via", []):
         try:
             parse_package(parent)
@@ -2767,8 +3213,8 @@ def set_fields(options: argparse.Namespace) -> int:
         raise DepbookError(f"This project has no copy of the facts on {key}. Get one with sync, or start one with add")
     if decided.keys() & {"versions", "covers"}:  # more or other packages and versions are a new question
         decided |= {"status": "proposed", "date": today()}
-    for problem in filter(None, map(covers_problem, decided.get("covers", []))):
-        raise DepbookError(problem)
+    for problem in filter(None, map(pattern_problem, decided.get("covers", []))):
+        raise DepbookError(f"covers {problem}")
     for parent in decided.get("via", []):
         parse_package(parent)
     if decided:
@@ -3101,6 +3547,12 @@ def build_parser() -> argparse.ArgumentParser:
     asking = command("advisories", advisories, "ask OSV and the projects' own feeds")
     asking.add_argument("packages", nargs="*", help="npm:vite@7.3.8 ... (default: every reviewed version here)")
     asking.add_argument("--used", action="store_true", help="every version the project uses, with all it brings along")
+    asking.add_argument("--in", dest="places", action="append", help="with --used: only what this folder or file names")
+    asking.add_argument("--from", dest="file", help="every version in this list, one npm:vite@7.3.8 a line; - is stdin")
+    asking.add_argument(
+        "--gradle-cache", action="store_true", help="every version Gradle has downloaded on this machine"
+    )
+    asking.add_argument("--since", help="YYYY-MM-DD: only advisories published from that day on")
     command("stale", stale, "due reminders, old facts, waiting proposals, expired acceptances")
 
     section("check the whole project")

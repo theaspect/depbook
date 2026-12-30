@@ -10,7 +10,12 @@ How the services depbook asks behave. Read it before changing a request, and add
 - It answers `{}` with status 200 to everything it has nothing on, also to a package or a commit that doesn't exist.
   So an empty answer counts as clean only when the registry has that version (D017).
 - CVEs of C and C++ projects are often under commits only: no package name, ranges of type `GIT`, fixes as commits.
-- It has no ecosystem for GitHub repositories, but answers for their commits.
+- It has no ecosystem for GitHub repositories, but answers for their commits. For actions it has `GitHub Actions`, GitHub's
+  reviewed database, 66 advisories on 2026-12-30:
+  - Asked with a version it answers `{}`, also for `tj-actions/changed-files` 45.0.7, which was hijacked. Without one it lists all.
+  - Names mind the case: `TJ-Actions/changed-files` gets `{}`.
+  - A range without a fix has no end there. The end is in `database_specific.last_known_affected_version_range`.
+  - One entry has no range, only the version `1`, meaning the tag `v1`.
 
 **GitHub** (`api.github.com`)
 - `/repos/{repo}/commits/refs/tags/{tag}` gives the commit of every tag. The shorter `commits/tags/{tag}` answers 422 for an
@@ -21,8 +26,20 @@ How the services depbook asks behave. Read it before changing a request, and add
 - `/repos/{repo}/compare/{fix}...{ours}` says `ahead` or `identical` when our commit contains the fix, `behind` or `diverged`
   when it doesn't, and answers 404 for a commit it doesn't know. Short commits and tags work. With `per_page=1&page=2` it
   leaves out the changed files: 15 KB for 5046 commits of llama.cpp.
+- Ranges seen in feeds on 2026-12-29: `10 <10.2.1 || 3 <3.1.3` (minimatch), `>= 2.0.0 < 5.2.10, >= 6.0.0 < 6.2.9` (ws),
+  `2.19.0 - 2.21.0` (Jackson), `=< 5.8.1`, `≤ 3.4.1`, `>= 8.1.0 and < 10.2.10`.
 - One advisory can list several packages, such as the project's forks, each with its own range.
-- Without a token it allows 60 calls an hour, with a user's 5000. `/rate_limit` says how many are left, and costs none.
+- Calls an hour, by [its documentation](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) on
+  2026-12-30: 60 without a token, 5,000 for a user, 1,000 for a repository's `GITHUB_TOKEN` in Actions (15,000 in Enterprise
+  Cloud). For all: 100 at a time, and 900 points a minute, of which a `GET` costs one. A refusal is 403 or 429, with
+  `retry-after` or `x-ratelimit-reset`.
+- Actions caches, by [its documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching):
+  deleted after 7 days without use, never changed once written, and what a pull request writes is not seen by `main`.
+- `/rate_limit` can't be trusted: on
+  2026-12-30 it said 4988 calls were left while each answer's `x-ratelimit-remaining` said 0 and was refused. So depbook reads those headers.
+- `/repos/{repo}/security-advisories` has an `ETag`, also when it is empty. `If-None-Match` gets a 304 that doesn't count against the limit:
+  hundreds of such questions used a few dozen calls, for those that have no ETag (2026-12-30). Each takes about 1.2 s all the same.
+- GraphQL has `securityAdvisories`, GitHub's reviewed database, and nothing for a repository's own (2026-12-30, read from its schema).
 
 **npm** (`registry.npmjs.org`)
 - Release dates are only in the full document of a package. vite's is 39 MB.

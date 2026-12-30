@@ -6,6 +6,7 @@ import base64
 import contextlib
 import io
 import os
+import re
 from pathlib import Path
 from unittest import mock
 
@@ -111,6 +112,8 @@ class Editing(ProjectTest):
                 for option in action.option_strings:
                     if option not in ("-h", "--help"):
                         self.assertIn(option, skill, f"{name} {option}")
+        for variable in re.findall(r'"(DEPBOOK_[A-Z_]+)"', depbook.read(Path(depbook.__file__))):
+            self.assertTrue(variable == "DEPBOOK_HOME" or f"`{variable}`" in skill, variable)  # HOME is for the tests
         for setting in depbook.CONFIG | depbook.FACT_FIELDS | depbook.DECISION_FIELDS:
             self.assertIn(f"`{setting}`", skill)
 
