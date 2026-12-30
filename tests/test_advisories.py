@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import depbook
-from tests.support import DECISION, ProjectTest, feed_advisory, osv_advisory
+from tests.support import BOOK, DECISION, ProjectTest, feed_advisory, osv_advisory
 
 
 class HandwrittenRanges(unittest.TestCase):
@@ -142,6 +142,131 @@ class HandwrittenRanges(unittest.TestCase):
             ("5.8.0", "all before the fix", "^1.28.2 || ^2.0.6 || >=5.9.2", "", None),
         ]:
             self.assertIs(self.affected(version, spec, patched, elsewhere), expected, f"{version} in {spec}, {patched}")
+
+
+def reviewed(*ranges, name="a", ecosystem="npm", **more):
+    """OSV's copy of GHSA-1, with ranges as lists of events."""
+    affected = [{"package": {"ecosystem": ecosystem, "name": name}, "ranges": [{"events": each} for each in ranges]}]
+    return {"id": "GHSA-1", "database_specific": {"github_reviewed": True}, "affected": affected} | more
+
+
+def events(low, fixed, kind="fixed"):
+    return [{"introduced": low}, {kind: fixed}]
+
+
+class Reviewed(ProjectTest):
+    """GitHub's review settles what a project wrote unclearly, and nothing else."""
+
+    def ask(self, version, spec, fixed, advisory):
+        self.sources["o/a"] = [feed_advisory("GHSA-1", spec, fixed=fixed)]
+        self.sources["GHSA-1"] = advisory
+        depbook.feed.cache_clear()
+        return self.run_command("advisories", f"npm:a@{version}")
+
+    def setUp(self):
+        super().setUp()
+        self.decide()
+        depbook.write(self.ours(), BOOK)
+
+    def test_unclear_advisories(self):
+        for version, spec, fixed, ranges in [
+            (
+                "17.13.9",
+                ">=17.1.1 <17.13.9 || >=18.0.0 <18.3.1",
+                "18.3.1",
+                [("17.1.1", "17.13.9"), ("18.0.0", "18.3.1")],
+            ),
+            (
+                "17.13.9",
+                "<17.13.4 || >=18.0.0 <18.2.1",
+                ">=17.13.4 <18.0.0 || >=18.2.1",
+                [("0", "17.13.4"), ("18.0.0", "18.2.1")],
+            ),
+            ("3.6.1", "<= 3.3.3", "", [("0", "3.4.0")]),
+            ("0.16.8", "<= 0.16.7", "", [("0", "0.16.8")]),
+            ("7.4.6", ">= 6.1.2", "", [("0", "7.4.6"), ("8.0.0", "8.3.0")]),
+            (
+                "4.1.142.Final",
+                "<= 4.2.7.Final, <= 4.1.128.Final",
+                ">= 4.2.8.Final, >) 4.1.129.Final",
+                [("0", "4.1.129.Final"), ("4.2.0.Alpha1", "4.2.8.Final")],
+            ),
+            ("2.48", "<=2.33, <=3.0.1", "2.34, 3.0.2", [("2.28", "2.34"), ("3.0.0", "3.0.2")]),
+            ("16.3.8", ">= 16.0.0", "16.3.?", [("16.0.0", "16.3.8")]),
+            ("7.30.5", "7.23.0 < 7.28.0; < 8.2.0", "7.28.0; 8.2.0", [("7.23.0", "7.28.0"), ("8.0.0", "8.2.0")]),
+        ]:
+            with self.subTest(f"{version} in {spec}"):
+                self.assertIsNot(depbook.is_affected(version, spec, fixed), False)
+                code, output = self.ask(version, spec, fixed, reviewed(*(events(*each) for each in ranges)))
+                self.assertEqual(code, depbook.OK, output)
+                self.assertIn("GHSA-1 [NOT AFFECTED, by GitHub's review]", output)
+                self.assertIn("npm/a@" + version + ": none", output)
+                self.assertIn(f"GitHub's review says >= {ranges[0][0]}, < {ranges[0][1]}", output)
+
+    def test_what_the_project_says_clearly_stays(self):
+        for version, spec, fixed, ranges in [
+            ("11.14.2", "<= 11.15.0", "11.15.0", [("0", "11.14.1")]),
+            ("11.15.0", "<= 11.15.0", "", [("0", "11.14.1")]),
+            ("3.15.3", ">=3.0.0 <3.15.4", ">=3.15.4", [("3.0.0", "3.15.3")]),
+            ("5.5.9", ">= 5.5.7, < 6.0.1", "6.0.1", [("5.5.7", "5.5.8"), ("6.0.0", "6.0.1")]),
+            ("0.33.0", ">=0.28.0", ">=1.18.0", [("0.28.0", "0.33.0"), ("1.0.0", "1.18.0")]),
+            ("16.0.8", ">= 13.3, >= 16", "14.2.35, 16.0.10", [("13.3", "14.2.35"), ("16.0.9", "16.0.10")]),
+            ("2.0.0", "< 1.5, and 3.1 too", "", [("0", "1.5")]),  # 3.1 is news to the review
+        ]:
+            with self.subTest(f"{version} in {spec}"):
+                code, output = self.ask(version, spec, fixed, reviewed(*(events(*each) for each in ranges)))
+                self.assertNotEqual(code, depbook.OK, output)
+                self.assertNotIn("by GitHub's review", output)
+
+    def test_what_clears_nothing(self):
+        good = events("0", "3.4.0")
+        self.assertEqual(self.ask("3.6.1", "<= 3.3.3", "", reviewed(good))[0], depbook.OK)
+        for why, advisory in {
+            "not reviewed": reviewed(good, database_specific={"github_reviewed": False}),
+            "nobody says": reviewed(good, database_specific=None),
+            "withdrawn": reviewed(good, withdrawn="2026-01-01T00:00:00Z"),
+            "another package": reviewed(good, name="b"),
+            "another ecosystem": reviewed(good, ecosystem="PyPI"),
+            "the last one tried": reviewed(events("0", "3.3.3", "last_affected")),
+            "no end": reviewed(good, [{"introduced": "3.5.0"}]),
+            "an end without a start": reviewed([{"fixed": "3.4.0"}]),
+            "inside": reviewed(good, events("3.5.0", "3.7.0")),
+            "no fix reached": reviewed(events("4.0.0", "4.1.0")),
+            "no order": reviewed(good, events("3.6.1-rc1", "3.6.1-rc2")),
+            "only commits": reviewed()
+            | {
+                "affected": [
+                    {"package": {"ecosystem": "npm", "name": "a"}, "ranges": [{"type": "GIT", "events": good}]}
+                ]
+            },
+            "listed by itself": reviewed()
+            | {
+                "affected": [
+                    {"package": {"ecosystem": "npm", "name": "a"}, "ranges": [{"events": good}], "versions": ["3.6.1"]}
+                ]
+            },
+            "nothing": reviewed() | {"affected": []},
+        }.items():
+            with self.subTest(why):
+                code, output = self.ask("3.6.1", "<= 3.3.3", "", advisory)
+                self.assertEqual(code, depbook.UNSURE, output)
+                self.assertNotIn("by GitHub's review", output)
+        code, output = self.ask("3.6.1", "<= 3.3.3", "", OSError("timed out"))
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("no reviewed copy of GHSA-1 read (timed out)", output)
+        del self.sources["GHSA-1"]
+        code, output = self.run_command("advisories", "npm:a@3.6.1")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertNotIn("no reviewed copy", output)
+
+    def test_what_osv_lists_is_never_cleared(self):
+        self.sources["https://api.osv.dev"] = [osv_advisory("GHSA-1")]
+        self.assertEqual(self.ask("3.6.1", "<= 3.3.3", "", reviewed(events("0", "3.4.0")))[0], depbook.NO)
+
+    def test_an_old_accept_can_go(self):
+        self.run_command("accept", "npm:a", "GHSA-1", "false alarm")
+        output = self.ask("3.6.1", "<= 3.3.3", "", reviewed(events("0", "3.4.0")))[1]
+        self.assertIn("GHSA-1 is accepted, but doesn't affect 3.6.1", output)
 
 
 class Actions(ProjectTest):

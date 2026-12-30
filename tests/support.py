@@ -102,6 +102,12 @@ class ProjectTest(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return None, {}
+        if "/v1/vulns/" in url:  # OSV's copy of one advisory, which a test puts under its name
+            missing = urllib.error.HTTPError(url, 404, "", http.client.HTTPMessage(), None)
+            answer = self.sources.get(url.split("/")[-1], missing)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer, {}
         for source, answer in self.sources.items():
             if source not in url:
                 continue

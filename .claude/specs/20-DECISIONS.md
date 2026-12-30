@@ -2,6 +2,16 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D048 — GitHub's review settles what a project wrote unclearly (2026-12-30)
+
+When only the project's feed has an advisory, and OSV's copy of it was reviewed by GitHub, names a fix for each range and leaves our version
+out, it doesn't count. It is still shown. Not when the project itself is clear: it names a later fix or end on our line, a range with a start
+and an end that we are in, or a later version the review doesn't know. This changes D046 for such cases.
+*Why:* the newest release of a package stayed flagged for good, when its project named no fix, and each needed an `accept` by hand. The risk
+is a wrong review of an unclear advisory. Rejected: the review always wins, since on the feeds of 43 projects it would also have cleared
+versions that the project says are affected (directus 11.14.2: `<= 11.15.0`, by the review fixed in 11.14.1); the newer copy wins,
+since a project's edit may touch something else.
+
 ## D047 — The project says what the approver is asked about (2026-12-30)
 
 `approvers_decide`: `none`, `new` packages, also new `major` versions, or `all`. The approver's yes is kept in the decision as `first`, with

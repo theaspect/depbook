@@ -241,7 +241,8 @@ Maven repositories publish none of the first four. No warning isn't proof that a
 
 ## Advisory sources
 
-`check` and `advisories` ask every source and show each one's answer. They never settle a contradiction:
+`check` and `advisories` ask every source and show each one's answer. They settle a contradiction in one case only, `NOT AFFECTED,
+by GitHub's review`, see below:
 - **OSV:** npm, Maven and PyPI by version. A `github:` package by commit, the version itself or the one its tag points to, and
   by its name in OSV's list of GitHub Actions. For an action "none" is clean, as for npm. For any other repository "lists
   nothing for commit" isn't: it says that about repositories it doesn't know too. OSV can lag weeks behind a project, or never list its advisory.
@@ -253,6 +254,10 @@ Maven repositories publish none of the first four. No warning isn't proof that a
 
 How to read the answer:
 - **One source saying "affected" is enough** for exit 1, even when the others don't list it.
+- **`NOT AFFECTED, by GitHub's review`** doesn't count. The project wrote its range unclearly (no fix, no end, `16.3.?`), and the copy
+  that GitHub reviewed, asked from OSV, has a fix for every range and leaves our version out. When the project clearly says
+  "affected", or names a later version the review doesn't know, the review clears nothing: it may be older. The risk is that GitHub's
+  reviewer is wrong where the project was unclear, so the lines are still shown. Never for `github:` packages.
 - **`SOURCES DISAGREE`:** find out who is right. Read the advisory, compare the `changed` dates, and check that the code
   it names is in our version. Tell the user. If it doesn't affect us, propose an `accept`, with the evidence.
 - **How long an `accept` holds follows from its reason.** What we saw in one version ("the code isn't in this commit") gets
@@ -268,8 +273,8 @@ How to read the answer:
   it in its history. "Is not in the history" doesn't mean affected: the fix may be there as another commit. Look.
 - **The same, when a clear range and the fixes contradict each other.** undici wrote `7.23.0 < 7.28.0; < 8.2.0`, fixed in
   `7.28.0; 8.2.0`: by the range 7.30.5 is affected, by the fix for 7 it isn't. depbook doesn't choose: "affected" may be a false
-  alarm, and "fine" may hide a hole. Compare it with GitHub's reviewed copy, `https://github.com/advisories/GHSA-...`: there
-  the second range was `>= 8.0.0, < 8.2.0`, so the project had left out its start. Then propose an `accept` with that as its reason.
+  alarm, and "fine" may hide a hole. GitHub's reviewed copy settled this one: there the second range was `>= 8.0.0, < 8.2.0`, so the
+  project had left out its start. Where no review clears it, read the advisory, and propose an `accept` with what you found.
 - **"No answer", "publishes no advisories there" and "name other packages" aren't clean.** For the last, ask about the
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
 - **"No registry has ..." isn't clean:** OSV says "none" about a misspelled name too. A package from a private registry

@@ -5,6 +5,9 @@ How the services depbook asks behave. Read it before changing a request, and add
 ## Checked against the real service (2026-12-26)
 
 **OSV** (`api.osv.dev`)
+- `/v1/vulns/{GHSA id}` gives one advisory, or 404 when GitHub hasn't reviewed it. `database_specific.github_reviewed` says so, and its ranges
+  are clean where the project's are not. It can be older than the project's text: on 2026-12-30 directus GHSA-jr94-gj3h-c8rf was fixed in 11.14.1
+  there, and in 11.15.0 by the project. It has no `ETag`.
 - `/v1/query` takes a package with a version, or a `commit`. `/v1/querybatch` takes up to 1000 questions and answers in the
   same order. Long answers come in pages, with `next_page_token`.
 - It answers `{}` with status 200 to everything it has nothing on, also to a package or a commit that doesn't exist.

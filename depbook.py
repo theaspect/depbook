@@ -43,7 +43,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.6.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.7.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -696,6 +696,92 @@ def osv_commit_reports(url: str, repository: str, commit: str) -> list[Table]:
     return reports
 
 
+# --- GitHub's reviewed copy of an advisory, which OSV has. It settles what a project wrote unclearly
+
+
+def reviews_of(group: list[tuple[str, Table]], key: str, version: str, config: Table) -> tuple[list[str], list[str]]:
+    """What clears this version of an advisory that only the project's own feed has, and notes on what went wrong.
+
+    Nothing clears it when the project says clearly that it is affected: the review may be older, or wrong.
+    """
+    ecosystem = config["osv_ecosystems"].get(key.split("/")[0])
+    written = [line for _, each in group for line in each.get("written", [])]
+    if not ecosystem or not all(each.get("written") for _, each in group) or is_surely_affected(version, written):
+        return [], []
+    cleared, notes = [], []
+    for identifier in sorted({name for _, each in group for name in each["names"] if name.startswith("GHSA-")}):
+        for url in config["osv_urls"]:
+            source = urllib.parse.urlsplit(url).netloc
+            try:
+                advisory = fetch(f"{url.rstrip('/')}/v1/vulns/{identifier}")[0]
+                ranges = reviewed_ranges(advisory, key, ecosystem, version)
+            except ODD as error:
+                if not is_missing(error):
+                    notes.append(f"{source}: no reviewed copy of {identifier} read ({error})")
+                continue
+            if not is_outside(version, ranges) or not is_known_to(ranges, version, written):
+                return [], notes
+            said = " || ".join(f">= {low}, < {fixed}" for low, fixed in ranges)
+            cleared.append(f"{source}: {identifier} NOT affected, GitHub's review says {said}")
+    return cleared, notes
+
+
+def reviewed_ranges(advisory: Table, key: str, ecosystem: str, version: str) -> list[tuple[str, str]]:
+    """The affected ranges as (first, fixed). None at all when one has no fix, or the advisory wasn't reviewed."""
+    if advisory.get("withdrawn") or (advisory.get("database_specific") or {}).get("github_reviewed") is not True:
+        return []
+    ours, name = key.split("/")[0], feed_name(key.split("/")[0], name_of(key))
+    found = []
+    for affected in advisory.get("affected", []):
+        package = affected.get("package") or {}
+        if package.get("ecosystem") != ecosystem or feed_name(ours, package.get("name")) != name:
+            continue
+        ranges = [each for each in affected.get("ranges", []) if each.get("type") != "GIT"]
+        if not ranges or version in affected.get("versions", []):
+            return []
+        for each in ranges:
+            events = [next(iter(event.items())) for event in each.get("events", [])]
+            starts, ends = events[::2], events[1::2]
+            if [kind for kind, _ in starts] != ["introduced"] * len(ends) or {kind for kind, _ in ends} != {"fixed"}:
+                return []  # last_affected may only be the last version somebody tried
+            found += [(low, fixed) for (_, low), (_, fixed) in zip(starts, ends, strict=True)]
+    return found
+
+
+def is_outside(version: str, ranges: list[tuple[str, str]]) -> bool:
+    """Whether it surely lies in none of the ranges, and has at least one of the fixes."""
+    is_apart = all(holds(version, ">=", low) is False or holds(version, "<", fixed) is False for low, fixed in ranges)
+    return is_apart and any(holds(version, ">=", fixed) for _, fixed in ranges)
+
+
+def is_surely_affected(version: str, written: list[tuple[str, str]]) -> bool:
+    """Whether the project's own ranges and fixes, (range, fix), leave no doubt that this version is affected."""
+    for spec, patched in written:
+        later = [fix for fix in fixes_in(patched) if holds(version, "<", fix) is not False and number(fix)]
+        if any(begins_alike(fix, version, 2) for fix in later):
+            return True
+        for each in alternatives(spec):
+            found = bounds(each) or []
+            if not found or any(holds(version, operator, bound) is False for operator, bound in found):
+                continue
+            ends = [bound for operator, bound in found if operator in ("<", "<=", "=", "==") and number(bound)]
+            has_start = any(operator in (">", ">=") for operator, _ in found)
+            # Without a start, as in "<= 4.2.7", it may be meant for 4.2 only
+            if any(begins_alike(end, version, 2) for end in ends) or (has_start and (ends or later)):
+                return True
+    return False
+
+
+def is_known_to(ranges: list[tuple[str, str]], version: str, written: list[tuple[str, str]]) -> bool:
+    """Whether the review has every version from ours on that the project names. Else the project knows of more."""
+    named = {each for line in written for text in line for each in re.findall(r"(?<![\w.])v?(\d+(?:\.\w+)*)", text)}
+    return all(
+        any(holds(each, ">=", low) and holds(each, "<=", fixed) for low, fixed in ranges)
+        for each in named
+        if holds(each, ">=", version) is not False
+    )
+
+
 ACTIONS = "GitHub Actions"  # OSV's name for that ecosystem
 
 
@@ -879,7 +965,7 @@ def feed_reports(repository: str, key: str, version: str) -> tuple[list[Table], 
                 advisory.get("severity"),
                 advisory.get("updated_at"),
             )
-            | {"evidence": "; ".join(evidence), "published": advisory.get("published_at")}
+            | {"evidence": "; ".join(evidence), "published": advisory.get("published_at"), "written": ranges}
         )
     return reports, named
 
@@ -1340,10 +1426,20 @@ def look_up_advisories(
         [],
         set(),
     )  # harmless: the names of what is fixed, and no source says that it affects us
+    settled = []  # what is shown of the advisories that a review cleared
     for group in same_advisory(answers):
         if any(each["affected"] is not False for _, each in group):
-            if not since or any(is_since(each["published"], since) for _, each in group):
+            if since and not any(is_since(each["published"], since) for _, each in group):
+                continue
+            cleared, more = reviews_of(group, key, version, config)
+            notes += more
+            if not cleared:
                 groups.append(group)
+                continue
+            harmless |= {name for _, each in group for name in each["names"]}
+            settled.append(f"  {group[0][1]['id']} [NOT AFFECTED, by GitHub's review] {group[0][1]['summary'] or ''}")
+            settled += [f"    {source}: {says(each)}" for source, each in group]
+            settled += [f"    {line}" for line in cleared]
         elif any(each["fixes"] for _, each in group):  # else its range may only end where somebody last looked
             harmless |= {name for _, each in group for name in each["names"]}
     acceptances = decision.get("accepted", {})
@@ -1378,7 +1474,7 @@ def look_up_advisories(
         lines += answered
         if not is_accepted and not is_minor:
             problems.add("affected" if any(each["affected"] for _, each in group) else "unclear")
-    lines += [f"  {note}" for note in notes]
+    lines += settled + [f"  {note}" for note in notes]
     return Answer(problems, lines, len(groups), failed)
 
 
