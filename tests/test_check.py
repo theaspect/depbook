@@ -429,7 +429,8 @@ class Warnings(ProjectTest):
         with mock.patch.object(depbook, "fetch", fetch):
             self.assertIn("released 2026-01-01", self.check("maven:g:a@1.4.1")[1])
             dates.clear()
-            self.assertIn("Age: no answer (404)", self.check("maven:g:a@1.4.1")[1])
+            self.assertIn("released 2026-01-01", self.check("maven:g:a@1.4.1")[1])  # it is kept, as it can't change
+            self.assertIn("Age: no answer (404)", self.check("maven:g:a@1.4.2")[1])
 
 
 class Advisories(ProjectTest):

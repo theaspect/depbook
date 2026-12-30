@@ -23,6 +23,7 @@ file**. Everything else here, such as tests, specs and CI, is for development an
 | --- | --- |
 | `depbook.py` | The tool, in sections marked `# ---` |
 | `SKILL.md` | Every command, option and setting. A test fails when one is missing |
+| `CHANGELOG.md` | What users notice in each version. GitHub's releases take their text from it |
 | `release.py` | Builds the wheel and publishes it; also pip's build backend |
 | `scripts/` | The check for private words, and the git hooks that run it |
 | `tests/` | One file per topic. `support.py` has the made-up project and the canned answers |
@@ -68,6 +69,8 @@ another version of ruff formats differently.
 - **Never guess at an unclear or incomplete spec:** stop, ask with a concrete example, update the spec, then build. A guess
   builds the wrong thing, and the next session needs the answer too.
 - **Log a decision** in [20-DECISIONS](specs/20-DECISIONS.md), with its *Why* and the rejected alternative.
+- **A proposal from a user or another session** is written down in [40-PROPOSALS](specs/40-PROPOSALS.md): what was asked, why, and
+  why it was built, changed or declined. In general words, nothing about the project it came from.
 - Style: flat code, guard clauses, comments that say why. Every function outside `tests/` has type annotations.
 
 ## Dependencies
@@ -78,9 +81,9 @@ package is not approved: don't install it.
 
 ## Releases
 
-Raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, which a test compares. The user commits, pushes and
-tags ([README](../README.md#develop)). A tag publishes to PyPI after their approval on GitHub. PyPI never takes the same
-version twice.
+Raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, which a test compares, and write its part of
+`CHANGELOG.md`, first what may break. The user commits, pushes and tags ([README](../README.md#develop)). A tag publishes to PyPI after their approval on GitHub. PyPI never takes the same
+version twice. Then the release on GitHub, as the README says.
 
 ## Deliberate Differences
 

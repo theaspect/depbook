@@ -105,7 +105,7 @@ class Editing(ProjectTest):
 
     def test_the_skill_describes_every_command(self):
         skill = depbook.read(Path(depbook.__file__).with_name("SKILL.md"))
-        commands = next(action for action in depbook.build_parser()._actions if action.choices)
+        commands = next(action for action in depbook.build_parser()._actions if isinstance(action.choices, dict))
         for name, command in commands.choices.items():
             self.assertIn(f"`{name}", skill)
             for action in command._actions:

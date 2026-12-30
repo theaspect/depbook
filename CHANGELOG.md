@@ -1,0 +1,91 @@
+# Changelog
+
+What a user of depbook notices, newest on top. The reasons are in the
+[decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
+
+## 0.8.0
+
+**Look at this before you update:**
+- A lock file that takes a package from another host than its registry now fails `audit` and `advisories --used` with 1. It was "can't
+  tell", 2. When the host is right: `accept npm:x foreign:<host> "why"`, or your proxy in `npm_urls`.
+- `lint` finds the marks `TODO` and `FIXME` anywhere in an approved entry, not only a `TODO:` at the start of a line.
+
+**New:**
+- `--output json` with every command: one object for scripts, with a format number.
+- `advisories --used` names the files that use each package it lists.
+- `propose` keeps the approved versions in force while another one waits for a yes.
+- `accept` on a package without an entry starts one that approves nothing. `--also` takes more advisories with the same reason.
+- `facts` writes what the registries and GitHub say about a package: age, releases, maintainers, stars, downloads.
+  `list --unreviewed` names the approved packages without such an analysis.
+- The facts `package`, for an MCP server or a skill published as a package, and `renamed_to`.
+- The setting `versions_in` names versions that a build plugin takes as a setting. `audit` mentions those in Gradle files that nobody has
+  named yet. The setting `ci` records that a workflow is planned or declined.
+- `audit` lists the modules of a library that Gradle resolves to several versions, and names a `tool` that the project's files declare.
+- When a feed doesn't answer, its last answer is shown with its date. The exit code stays 2 or worse.
+
+**Fixed:**
+- `check github:actions/checkout@7.0.1` finds the release tagged `v7.0.1`, and the other way round.
+- Behind a proxy a redirect within GitHub keeps the token. Without it every renamed repository was asked anonymously, 60 calls an hour, and
+  once those were used up depbook stopped asking GitHub at all.
+
+## 0.7.0
+
+- An advisory that a project wrote unclearly no longer counts when the copy that GitHub reviewed has a fix for every range and leaves
+  our version out. It is still shown, as `[NOT AFFECTED, by GitHub's review]`. It clears nothing where the project clearly says
+  "affected".
+
+## 0.6.0
+
+**Look at this before you update:** with `approvers` set, the approver now decides on new packages only. For every version, as before:
+`config approvers_decide=all`.
+
+- `approvers_decide`: `none`, `new` packages, also new `major` versions, or `all`.
+- The approver's last yes stays in the decision, and anything wider than it goes back to the approver.
+- `limit` with other folders makes a decision `proposed` again.
+
+## 0.5.1
+
+- `7.0.0 < 7.28.0` in an advisory is read as a range. undici, Next.js and SvelteKit write it so, and each was a needless "can't tell".
+- The skill says what to do when an advisory's range and its fixes contradict each other.
+
+## 0.5.0
+
+- Ranges that people write by hand are read as alternatives, and the fix of its own line counts for a version. A review on real
+  advisories closed several ways to a wrong "clean".
+- `advisories --since`, `--in`, `--from` and `--gradle-cache`.
+- Answers are kept on the machine, so later runs are faster and hardly use GitHub's limit. When the limit is too low, a run reads what
+  it can, and the next one goes on from there.
+- GitHub Actions are looked up in OSV's own list, so "none" is clean for them.
+- `private` packages are named to nobody. `min_severity`, and `warn_only` for what only warns.
+- `DEPBOOK_PARALLEL` and `DEPBOOK_CACHE_MINUTES`.
+- The skill has a complete workflow for GitHub Actions, which depbook runs on itself.
+
+## 0.4.0
+
+- `advisories --used` also reads the feeds of what comes along.
+- `covers`: one decision for a family of packages. `via`: who brings a package that is held at a version.
+- `limit` and `accept --in`: another answer in some folders or files.
+- `pin` ties a decision to a file. `audit` finds Docker images, copied files and scripts loaded from other sites.
+- `approve --by --link` and `approvers`: who said yes, and who has to. `origin`: who brought a package in.
+
+## 0.3.0
+
+- `accept --versions`: for any other version the advisory counts again. An `accept` that isn't needed any more is named.
+- A fix that is a commit is looked for in the history of a `github:` package.
+- `<= 1.5` without a fix is "can't tell" above its end, not clean.
+
+## 0.2.2
+
+- A version is clean only when its registry has it: OSV says "none" about a misspelled name too.
+- Advisories in a repository's own feed count whatever name they give the package, and OSV is asked about `github:` packages by commit.
+  They were skipped without a word. (This was 0.2.1, which was never published.)
+
+## 0.2.0
+
+- `audit` and `lint` check a whole project, `advisories --used` every version in use, and Gradle is asked for the versions only it knows.
+- `check` warns about signs of a hijacked release. `suggest` finds facts in other projects.
+- Without a command depbook exits with 2, and `--version` tells which copy it is.
+
+## 0.1.0
+
+- The first release: facts and decisions, one file per package.

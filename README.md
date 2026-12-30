@@ -51,6 +51,8 @@ python .claude/skills/depbook/depbook.py advisories --used # every version in us
 python .claude/skills/depbook/depbook.py advisories --used --since 2026-12-01 # only what was published since
 ```
 
+For a script, every command takes `--output json`.
+
 Run `lint` and `audit` on each pull request. Run `advisories --used` and `stale` on a schedule: a new advisory shouldn't
 fail somebody's unrelated change. On GitHub, copy the
 [sample workflow](https://github.com/theaspect/depbook/blob/main/SKILL.md#in-github-actions), or ask your agent to set it up.
@@ -85,7 +87,7 @@ python .claude/skills/depbook/depbook.py update
 ```
 
 It takes the latest `main` from GitHub, prints the exact commit and writes the files. Review the diff before you run or
-commit the new version.
+commit the new version. [CHANGELOG.md](https://github.com/theaspect/depbook/blob/main/CHANGELOG.md) says what changed, and what to look at first.
 
 - `--ref <tag or commit>` takes that version instead.
 - `--clone ../depbook` reads a local clone, without the network.
@@ -99,14 +101,20 @@ It overwrites local edits to the copy: change the tool in this repository instea
 and the rules, for people and agents alike. A project that uses depbook gets none of this, only the script, the skill
 and the license.
 
-To release, raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, commit and push, then push its tag:
+To release, raise `version` in `pyproject.toml` and `VERSION` in `depbook.py`, write its part of `CHANGELOG.md`, commit and push, then push
+its tag:
 
 ```bash
 git tag v0.1.1
 git push origin v0.1.1
 ```
 
-GitHub tests it and waits for the owner's approval, then publishes it on PyPI. `python release.py` only builds the wheel.
+GitHub tests it and waits for the owner's approval, then publishes it on PyPI. `python release.py` only builds the wheel. Once it is on
+PyPI, the release on GitHub gets the same part of the changelog:
+
+```bash
+python release.py --notes | gh release create v0.1.1 --verify-tag --title v0.1.1 --notes-file -
+```
 
 ## License
 

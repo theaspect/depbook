@@ -48,6 +48,12 @@ How the services depbook asks behave. Read it before changing a request, and add
 - Release dates are only in the full document of a package. vite's is 39 MB.
   `/{name}/{version}` is a few kilobytes, answers 404 for an unknown one, and takes `HEAD`.
 
+**For `facts`** (2026-12-30, tried on undici, @lit/task, ruff, guava and actions/checkout)
+- `api.npmjs.org/downloads/point/last-week/{name}` gives a package's downloads. PyPI and Maven repositories give none.
+- GitHub gives the number of contributors only as the last page in the `Link` header of `/repos/{repo}/contributors?per_page=1&anon=1`.
+- A Maven repository's `maven-metadata.xml` lists all versions, oldest first, but no dates. Those are the POMs' `Last-Modified`.
+- A release of `actions/checkout` is found as `v7.0.1` only: `/releases/tags/7.0.1` answers 404.
+
 **Gradle:** see [10-ARCHITECTURE](10-ARCHITECTURE.md), under `GRADLE_SCRIPT`.
 
 ## The code relies on it, not checked again for this file

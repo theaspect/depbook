@@ -24,7 +24,7 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | --- | --- |
 | `check npm:vite@7.3.8 [--in docs]` | Is this version approved (there), old enough, free of advisories and of signs of a hijack? Exit 0 fine, 1 no, 2 can't tell |
 | `show npm:vite` | The decision and the facts |
-| `list [text]` | One line per package, only those containing the text |
+| `list [text] [--unreviewed]` | One line per package, only those containing the text, or only what is approved without a trust analysis |
 | `advisories [npm:vite@7.3.7 ...]` | What each source says. Without a package: every `reviewed` version here. What this project accepted is marked, and doesn't count |
 | `advisories --used [--in web/package-lock.json]` | The same for every version the project uses, with all it brings along; or only for what that folder or file names, without running Gradle |
 | `advisories --from <file>` | The same for every version in a list, one `maven:g:a@1.2` a line. `-` reads it from the input |
@@ -32,22 +32,35 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `advisories ... --since 2026-12-01` | Only the advisories published from that day on |
 | `stale` | Reminders that are due, old facts, waiting proposals, expired acceptances. By date, offline |
 
+**For a script** add `--output json`, which every command takes: one JSON object on stdout, and errors on stderr. Never parse the text,
+which may change with any release.
+- Always there: `format` (1; refuse one you don't know), `complete` (false when it stopped early, with `error`), `exit`, and `messages`, the
+  text for people.
+- `advisories`: `packages`, each with its `files` and `advisories`, and those with all `ids`, `severity`, `title`, `malware`, `accepted`,
+  `cleared` (by GitHub's review), `counts` (whether it fails the run) and what each of the `sources` says: `affected`, `not affected`,
+  `can't tell` or `not listed`.
+- Also there: `unanswered` with a `reason` (`http-404`, `timeout`, `limit`, `no-answer`, `unreadable`, `unknown-version`), `osv_only`,
+  `unread`, `foreign`, `private` and `problems`, by the names under `warn_only`.
+- **The exit code is the verdict:** 0 is fine, and anything else isn't, also when a script finds nothing in the lists.
+
 **Check the whole project** (same exit codes)
 
 | Command | Answers |
 | --- | --- |
 | `audit [--no-gradle]` | Is everything the project uses approved? Are its GitHub Actions pinned by commit? |
-| `lint` | Are the files in `.depbook/` in order: headers, ranges, missing facts, TODOs, secrets, licenses? Offline |
+| `lint` | Are the files in `.depbook/` in order: headers, ranges, missing facts, `TODO` and `FIXME`, secrets, licenses? Offline |
 
 **Decide**
 
 | Command | Does |
 | --- | --- |
 | `add npm:vite@7.3.8 --versions "~7.3.8" --scope build --why "..."` | Starts a `proposed` decision, and its facts if nobody has them. Scope: `build` (committed), `tool` (on a developer machine), `temporary` |
+| `facts npm:vite@7.3.8 ...`, `facts --missing` | Writes what the registries and GitHub say into the facts, under `## Looked up`: first and last release, maintainers, contributors, stars, downloads, provenance. `--missing`: for all that `list --unreviewed` names |
+| `propose npm:vite@8.0.1 --why "..." [--versions "~8.0.1"]` | Another version for an approved package, which stays approved meanwhile. `approve` adds it, `reject` takes back only it |
 | `suggest [npm:vite ...] [--copy]` | Who has facts on what this project uses without a decision. `--copy` proposes it here with those facts |
 | `approve npm:vite [--versions "~7.3.8"] [--why "..."] [--by "Ann"] [--link <url>]` | Records a yes: whose, and where it is written. A later one replaces both |
-| `reject npm:vite "reason"` | Records the user's no. Keep it, so nobody proposes the package again |
-| `accept npm:vite GHSA-... "reason" [--versions "~7.3.8"] [--in docs] [--until 2027-02-01]` | This advisory, or warning of `check`, doesn't count for us, in those versions and folders, up to that day |
+| `reject npm:vite "reason"` | Records the user's no. Keep it, so nobody proposes the package again. When a `propose` waits, the no is to that version only |
+| `accept npm:vite GHSA-... "reason" [--versions "~7.3.8"] [--in docs] [--until 2027-02-01]` | This advisory, or warning of `check`, doesn't count for us, in those versions and folders, up to that day. `--also GHSA-...` for more with the same reason. Without an entry it starts one that approves nothing, `accepted-only` |
 | `limit npm:vite "~6.4.0" old-app` | Approves that range, one of its `versions`, only for these folders or files. Other folders than before make it `proposed` again |
 | `pin generic:chart.js web/chart.min.js ["text"]` | Ties the decision to a file: to its content, or to a text it must hold, such as a digest |
 | `origin npm:vite added --by "Ann" --why "..." [--date 2026-12-01] [--link <url>]` | Who brought it in |
@@ -74,7 +87,9 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `help [command]`, `--version` | The options of a command, and which depbook this is. `git log --find-object=<blob>` in its repository finds the commit |
 
 **Fields for `set`.** For a list, repeat the name: `feeds=<url> feeds=<url>`.
-- Facts: `repository`, `registry`, `feeds`, `publisher`, `license`, `reviewed` (the version looked at), `checked` (when).
+- Facts: `repository`, `registry`, `feeds`, `publisher`, `license`, `reviewed` (the version looked at), `checked` (when),
+  `package` (`npm:...`, for an `mcp:` or `skill:` entry that is published as one: its age and advisories are looked up there),
+  `renamed_to` (advisories are asked about under that name too).
 - Decision: `scope`, `min_age_days` (this package's own waiting time), `versions` and `covers` (both make it `proposed`
   again), `via`. The last two are explained below.
 
@@ -117,6 +132,11 @@ advisory every place that has the version must be named.
 - **Only the user approves.** Run `approve`, `reject`, `accept`, `early`, `limit`, `pin` and `config` only on their word. Facts approve
   nothing.
 - **No secrets in facts.** No project names, tickets, callers or configuration, whatever the group.
+- **Mark what is still open with `TODO` or `FIXME`,** in capitals, with or without brackets: `[TODO] link to the written yes`. No other
+  words, such as "still to add" or "the link will follow": `lint` finds these two only, and refuses an approved entry that has one. Never
+  remove a mark to please `lint`: settle what it says.
+- **No verdicts in facts either.** "Approved range", "accepted for local runs" or "used by the docs build" is what one project decided,
+  and other projects take the facts. It belongs into the decision.
 - **Read the license itself,** in the license file at that version's tag or commit. A POM or `package.json` can be wrong: some
   projects changed to a commercial license and still say Apache-2.0 there. Tell the user when it differs from the
   version we have, or changes in a newer major.
@@ -133,7 +153,9 @@ advisory every place that has the version must be named.
 1. `suggest npm:vite`: when another project has the facts, propose with those, and only `check` has to run again. For all
    that `audit` calls undecided at once: `suggest`, then `suggest --copy`. It never shows what the other project decided,
    and the user still has to say yes here. When it names a project it didn't ask, offer the user to `repos add` it.
-2. New here: `add` it. Look up what is missing or old, `set` the fields with `checked=today`, and write the text.
+2. New here: `add` it, then `facts`. Look up what is missing or old, `set` the fields with `checked=today`, and write the text. `facts` only
+   collects numbers: who the publisher is, what the license file says and what the advisories mean is yours to read. For a new version
+   of an approved package `propose` it instead of `add`.
 3. `check` the version. Show the user the analysis and stop.
 4. On their yes: `approve`, then `sync --dry-run`, then `sync`.
 5. Once the project uses it: `audit`, `advisories --used` and `lint`.
@@ -207,7 +229,17 @@ in `gradle/verification-metadata.xml` if the project keeps them.
 the wrapper's jar. `--run-gradle` runs it in spite of everything above.
 
 Only what the project declares needs a decision. What comes along needs none, but a rejected package is reported there
-too. To `accept` an advisory on one, `add` it first.
+too. To `accept` an advisory on one needs no `add`.
+
+**A version that a build plugin takes as a setting,** such as a code generator's `toolVersion = "4.0.1"`, is in no list of
+dependencies, yet that code runs at build time. Name the package, the files and an expression with the version in brackets:
+`config 'versions_in=maven:org.x:gen | */build.gradle | toolVersion = "([^"]+)"'`. Then `audit` and `advisories --used` have it, but not what
+it brings along, unless Gradle resolves that. `audit` mentions such settings in Gradle files, as "of an unknown package", and doesn't fail: find out
+the package in the plugin's documentation, and propose the `versions_in` to the user. It sees only names that end in `Version` with the
+version beside them, and leaves out a constant that a Gradle file uses elsewhere.
+
+**A package from another host than its registry** in a lock file of npm, yarn or pnpm is exit 1: no advisory is about it, and a changed address
+is how a lock file is tampered with. Look what lies there. When it is right, on the user's word: `accept npm:x foreign:<host> "why"`.
 
 Not read: hidden and build folders, submodules, and what `audit_ignore` names, such as test fixtures. A file depbook
 can't read is reported, never skipped in silence.
@@ -275,6 +307,8 @@ How to read the answer:
   `7.28.0; 8.2.0`: by the range 7.30.5 is affected, by the fix for 7 it isn't. depbook doesn't choose: "affected" may be a false
   alarm, and "fine" may hide a hole. GitHub's reviewed copy settled this one: there the second range was `>= 8.0.0, < 8.2.0`, so the
   project had left out its start. Where no review clears it, read the advisory, and propose an `accept` with what you found.
+- **"Shown is its answer of ...":** the feed didn't answer now, so this is what it said last time. It can't know of a new advisory, so the
+  exit code is never 0.
 - **"No answer", "publishes no advisories there" and "name other packages" aren't clean.** For the last, ask about the
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
 - **"No registry has ..." isn't clean:** OSV says "none" about a misspelled name too. A package from a private registry
@@ -322,8 +356,8 @@ changed (advisories, maintainers, license, archived), rewrite it and tell the us
 ### In GitHub Actions
 
 An advisory can appear on a day when nobody pushes, so a project needs both: `lint` and `audit` on each change, and
-`advisories --used` and `stale` on a schedule. When a project on GitHub has no such workflow, propose this one to the user,
-as `.github/workflows/dependencies.yml`, and add it on their yes. depbook checks itself with the same one.
+`advisories --used` and `stale` on a schedule. When a project on GitHub has no such workflow, and its setting `ci` is empty, propose this one to the user,
+as `.github/workflows/dependencies.yml`, and add it on their yes. When they say no or later: `config 'ci=declined: why'`, or `planned`. depbook checks itself with the same one.
 
 ```yaml
 name: Dependencies
@@ -458,6 +492,8 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `licenses` | all | Those `lint` allows, by SPDX name: `config licenses=MIT licenses=Apache-2.0` |
 | `private` | none | Your own packages, never named to a registry or an advisory source: `config private=maven:com.x.*:* private=npm:@x/*`. A `*` needs an owner, as in `covers`, and `com.x.*` leaves out `com.x` itself |
 | `min_severity` | none | `low`, `medium`, `high` or `critical`: an advisory that every source calls less severe is shown and doesn't count |
-| `warn_only` | none | What `advisories` and `stale` only warn about, with exit 0: `affected`, `unclear` (an advisory that may be about our version), `no-answer` (a source failed, or GitHub's limit), `no-source`, `unread` (a file or lock file is missing, Gradle didn't run), `stale` |
+| `warn_only` | none | What `advisories` and `stale` only warn about, with exit 0: `affected`, `unclear` (an advisory that may be about our version), `no-answer` (a source failed, or GitHub's limit), `no-source`, `unread` (a file or lock file is missing, Gradle didn't run), `foreign` (a package from another host), `stale` |
 | `npm_urls` | npm's and yarn's registries | Where lock files may take npm packages from. Anything else is reported, as no advisory is about it. Your own proxy goes here, with the defaults: `config npm_urls=https://registry.npmjs.org npm_urls=https://npm.x.com` |
+| `versions_in` | none | Versions that a build plugin takes as a setting: `package \| file \| expression`, see above |
+| `ci` | none | `planned` or `declined`, and why: then nobody proposes a workflow again |
 | `private_words` | none | Regular expressions `lint` looks for in facts, such as ticket numbers and project names |

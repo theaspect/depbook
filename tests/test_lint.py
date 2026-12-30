@@ -28,7 +28,7 @@ class Lint(ProjectTest):
             DECISION.replace("approved", "aproved"): "status aproved is none of",
             DECISION.replace("~1.4.0", "~=1.4"): "can't read the range ~=1.4",
             DECISION.replace("~1.4.0", "1.4.x"): "can't read the range 1.4.x",
-            DECISION.replace("Secret reason", "TODO: why"): "approved with a TODO left in its decision",
+            DECISION.replace("Secret reason", "TODO: why"): "approved with a TODO or FIXME left in its decision",
             DECISION + "<<<<<<< ours\n": "an unfinished merge",
             DECISION.replace("26\n+++", '26\n[remind]\nsoon = "x"\n+++'): "remind: soon is not a date",
         }.items():

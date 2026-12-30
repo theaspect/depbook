@@ -33,6 +33,12 @@ class Release(unittest.TestCase):
         self.assertEqual(depbook.VERSION, release.VERSION)
         self.assertRegex(depbook.version_text(), r"^depbook \S+, git blob [0-9a-f]{12}$")
 
+    def test_the_changelog_has_this_version(self):
+        self.assertTrue(release.notes(release.VERSION))
+        self.assertNotIn("\n## ", release.notes("0.7.0"))
+        with self.assertRaises(SystemExit):
+            release.notes("0.0")
+
     def test_ci_swaps_its_identity_for_a_token(self):
         asked = []
 

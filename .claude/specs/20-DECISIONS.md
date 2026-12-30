@@ -2,6 +2,58 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D056 — What is still open has one of two marks (2026-12-30)
+
+`TODO` or `FIXME`, in capitals. `lint` finds them anywhere in an approved entry, and the skill tells the agent to use no other words.
+*Why:* an entry was approved while its text said "still to add: a link". Rejected: looking for such phrases, since the list never ends and
+ordinary text would match.
+
+## D055 — `facts` writes numbers, and no words of others (2026-12-30)
+
+It collects dates, counts and a license's name from the registries and GitHub, under a heading of its own that the next run replaces. It sets
+neither `checked` nor `license`.
+*Why:* gathering them by hand is slow, and a description or a maintainer's name could hold an instruction for the agent that reads the file.
+`checked` means that somebody looked, and the license is read in its file. Rejected: a score of trust, which would be read instead of the facts.
+
+## D054 — The project says where else a version is written (2026-12-30)
+
+`versions_in` names a package, files and an expression. An expression that finds nothing is reported.
+*Why:* a code generator's version is a setting of its plugin, and its code runs at build time. `audit` mentions
+`...Version = "4.0.1"` in a Gradle file when nothing accounts for it, or nobody would think of it. Rejected: guessing the package from the
+setting's name, since a wrong guess would look checked; failing for it, since some of them name no package at all.
+
+## D053 — A fact says under which other name to ask (2026-12-30)
+
+`package` for an MCP server or a skill that is published as one, `renamed_to` for a package with a new name. The decision, with its approver,
+stays under its own name. For a new name both are asked.
+*Why:* advisories are filed under a name nobody asked about, which looked like "none". Rejected: following GitHub's redirect of the
+repository, which says nothing about the package's name.
+
+## D052 — An entry may hold only what was accepted (2026-12-30)
+
+`accept` on a package nobody decided on starts an entry with the status `accepted-only`. It approves nothing, and `add` turns it into a
+proposal. A package that a family covers keeps the family's entry.
+*Why:* what comes along needs no approval (D005), but its advisory may need an answer, and a `proposed` entry kept asking for one.
+
+## D051 — A proposal waits beside what is approved (2026-12-30)
+
+`propose` keeps it as `pending` in the same decision. `approve` adds its versions, `reject` drops only them.
+*Why:* `set versions=` took the approval from the version in use for as long as the update waited. Rejected: a second file, since every
+lookup would have to know of both.
+
+## D050 — A package from another host is a "no" (2026-12-30)
+
+`foreign` is a problem of its own, exit 1, in `audit` and `advisories --used`. It is accepted for a host: `foreign:evil.example`.
+*Why:* a changed address is how a lock file is tampered with, and it stood among the files that couldn't be read. Rejected: an `accept` for any
+host, since the next change would pass with it.
+
+## D049 — Every command speaks JSON (2026-12-30)
+
+`--output json`, before or after the command, as the AWS command line has it. The text is made as before and goes along as `messages`. A
+number, `format`, changes when a script would misread the new output.
+*Why:* scripts read the text with regular expressions and dropped what they didn't know, such as an unread file. Rejected: `--json` for a few
+commands, which leaves the others to regular expressions; several objects, one a line, since half of them would look complete.
+
 ## D048 — GitHub's review settles what a project wrote unclearly (2026-12-30)
 
 When only the project's feed has an advisory, and OSV's copy of it was reviewed by GitHub, names a fix for each range and leaves our version

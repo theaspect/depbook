@@ -5,6 +5,8 @@
     python release.py             build dist/depbook-<version>-py3-none-any.whl; nothing leaves this machine
     python release.py --publish   ... and upload it. .github/workflows/publish.yml runs this for a pushed version tag;
                                   elsewhere it asks for a PyPI token, or reads PYPI_TOKEN
+    python release.py --notes [version]
+                                  print what CHANGELOG.md says about it, for the release on GitHub
 
 It is also the build backend pyproject.toml names, so `pip install .` works without downloading a build tool.
 """
@@ -15,6 +17,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -146,7 +149,17 @@ def publish(wheel: Path) -> None:
         sys.exit(f"PyPI refused: {error.code} {error.reason}\n{error.read().decode(errors='replace')[:1000]}")
 
 
+def notes(version: str) -> str:
+    part = re.search(rf"^## {re.escape(version)}\n(.*?)(?=^## |\Z)", text_of("CHANGELOG.md"), re.MULTILINE | re.DOTALL)
+    if not part:
+        sys.exit(f"CHANGELOG.md says nothing about {version}")
+    return part[1].strip()
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--notes"] and len(sys.argv) < 4:
+        print(notes((sys.argv[2:] or [VERSION])[0]))
+        return
     if sys.argv[1:] not in ([], ["--publish"]):
         sys.exit(__doc__)
     folder = ROOT / "dist"

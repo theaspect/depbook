@@ -694,6 +694,18 @@ class Connections(unittest.TestCase):
             following = depbook.SameHost().redirect_request(request, None, 301, "", message, target)
             self.assertEqual(following.has_header("Authorization"), keeps, target)
 
+    def test_a_redirect_behind_a_proxy_keeps_the_token(self):
+        for start, target, keeps in (
+            ("https://api.github.com/repos/o/old", "https://api.github.com/repositories/1", True),
+            ("https://api.github.com/repos/o/old", "https://evil.example/", False),
+            ("https://api.github.com/repos/o/old", "https://proxy.example:3128/", False),
+            ("https://api.github.com/repos/o/old", "http://api.github.com/repositories/1", False),
+        ):
+            request = urllib.request.Request(start, headers={"Authorization": "Bearer x"})
+            request.set_proxy("proxy.example:3128", "http")  # from now on request.host is the proxy
+            following = depbook.SameHost().redirect_request(request, None, 301, "", {}, target)
+            self.assertEqual(following.has_header("Authorization"), keeps, target)
+
     def test_a_timeout_is_not_waited_for_twice(self):
         Connection.script = [TimeoutError()]
         with self.assertRaises(OSError):

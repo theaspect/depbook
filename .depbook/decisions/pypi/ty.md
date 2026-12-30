@@ -1,6 +1,6 @@
 +++
 versions = [">=1.2.0,<2"]
-scope = "tool"
+scope = "build"
 status = "approved"
 date = 2026-12-26
 +++
