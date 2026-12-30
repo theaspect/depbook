@@ -313,8 +313,38 @@ dependencies {
             self.assertIn(name, output)
             (self.project.parent / name).unlink()
 
+    def test_steps_in_one_line(self):
+        steps = "steps: [{ uses: o/x@main }, {name: y, uses: 'o/y@v1'}]\n  - { uses: o/z@v2, with: {a: b} } # c\n"
+        self.file(".github/workflows/ci.yml", steps)
+        self.assertEqual(self.declared(), {("github/o/x", "main"), ("github/o/y", "v1"), ("github/o/z", "v2")})
+
+    def test_a_lock_file_that_takes_packages_from_elsewhere(self):
+        for resolved, note in {
+            "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz": "",
+            "https://evil.example/ms-2.1.3.tgz": "from evil.example: ms",
+            "https://registry.npmjs.org/other/-/other-2.1.3.tgz": "from registry.npmjs.org: ms",
+        }.items():
+            self.file(
+                "package-lock.json", {"packages": {"node_modules/ms": {"version": "2.1.3", "resolved": resolved}}}
+            )
+            notes = " ".join(self.usage().notes)
+            self.assertIn(note, notes)
+            self.assertEqual(bool(notes), bool(note), notes)
+        self.file("package-lock.json", {"packages": {}})
+        self.file("yarn.lock", 'ms@^2:\n  version "2.1.3"\n  resolved "https://evil.example/ms.tgz#1"\n')
+        self.assertIn("from evil.example: ms", " ".join(self.usage().notes))
+        self.run_command("config", "npm_urls=https://evil.example")
+        self.assertIn("ms", " ".join(self.usage().notes))  # the place is known, but not what lies there
+
+    def test_overrides_of_a_pnpm_workspace(self):
+        text = "packages:\n  - a\noverrides:\n  # why\n  lodash: 4.17.20\n  '@s/a>b@1': \"2.0.0\" # x\ncatalog:\n  c: 1.0.0\n"
+        self.file("pnpm-workspace.yaml", text)
+        self.assertEqual(self.declared(), {("npm/lodash", "4.17.20"), ("npm/b", "2.0.0")})
+        self.file("pnpm-workspace.yaml", "overrides:\n  a: &x\n    - b\n")
+        self.assertIn("can't read the override - b", " ".join(self.usage().notes))
+
     def test_actions_are_pinned_by_commit(self):
-        commit = "a" * 40
+        commit = "c" * 40  # where the canned tag v1.4.1 points
         self.decide(DECISION.replace("~1.4.0", f'v1", "{commit}'), "github/o/a")
         self.file(".github/workflows/ci.yml", f"steps:\n  - uses: ./local\n  - uses: o/a/sub@{commit}  # v1.4.1\n")
         self.assertEqual(self.run_command("audit")[0], depbook.OK)

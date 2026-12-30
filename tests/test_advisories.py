@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -57,6 +58,44 @@ class HandwrittenRanges(unittest.TestCase):
             ("5.29.0", "< 5.28.3; >= 6.0.0 < 6.11.0", False),
         ]:
             self.assertIs(self.affected(version, spec), expected, f"{version} in {spec}")
+
+    def test_one_bound_in_each_direction(self):
+        for version, spec, patched, expected in [
+            ("2.0.2", "< 1.2.4, < 2.0.5", "1.2.4, 2.0.5", True),
+            ("1.2.4", "< 1.2.4, < 2.0.5", "1.2.4, 2.0.5", False),
+            ("2.0.5", "< 1.2.4, < 2.0.5", "1.2.4, 2.0.5", False),
+            ("7.4.3", "<7.0.10, <7.4.4, <8.0.1", "", True),
+            ("2.2.0", ">= 2.0.0 < 2.5.0, >= 1.0.0 < 1.5.0", "2.5.0, 1.5.0", True),
+            ("1.2.0", ">= 2.0.0 < 2.5.0, >= 1.0.0 < 1.5.0", "2.5.0, 1.5.0", True),
+            ("1.2.3", "= 1.2.3, = 1.2.4", "", True),
+            ("1.1.0", ">= 1.0.0 < 1.2.0, = 1.5.0", "1.2.0, 1.5.1", True),
+            ("4.1.134.Final", "<= 4.1.134.Final, <= 4.2.14.Final", "4.1.135.Final, 4.2.15.Final", True),
+            ("4.1.135.Final", "<= 4.1.134.Final, <= 4.2.14.Final", "4.1.135.Final, 4.2.15.Final", False),
+            ("28.0.4", ">= 27.0.0, >= 28.0.0, >= 29.0.0", "27.1.9, 28.0.5, 29.0.1", True),
+            ("28.0.6", ">= 27.0.0, >= 28.0.0, >= 29.0.0", "27.1.9, 28.0.5, 29.0.1", False),
+            ("7.4.3", "<7.0.10, 7.1-7.4.3, 8.0", "7.0.10, 7.4.4, 8.0.1", True),
+            ("10.0.1", "7.2.2-9.4.38, 10.0.0.alpha0-10.0.1", "9.4.39, 10.0.2", True),
+            ("15.1.1", ">= 13.0.0 < 14.2.21, >= 15.0.0 < 15.1.1", "15.1.2, 14.2.21", None),
+            ("4.2.11", "<= 4.1.131, <= 4.2.10", "4.1.132, 4.2.12", None),
+            ("1.5.0", "[1.0,2.0)", "2.0", True),
+            ("3.5.0", "[1.0,2.0), [3.0,4.0)", "2.0, 4.0", True),
+            ("2.5.0", "[1.0,2.0), [3.0,4.0)", "2.0, 4.0", False),
+        ]:
+            self.assertIs(self.affected(version, spec, patched), expected, f"{version} in {spec}, {patched}")
+
+    def test_words_are_no_fix(self):
+        for patched in ("None", "N/A", "none yet", "master", "1234abcd", "End of Support; will not be patched"):
+            self.assertIsNone(self.affected("1.6.0", "<= 1.5.0", patched), patched)
+        self.assertIsNone(self.affected("b8000", "<= b7991", "c78fb90"))  # then the history is asked
+
+    def test_a_fix_for_something_else_proves_nothing(self):
+        for version, spec, patched, elsewhere, expected in [
+            ("11.15.0", "<= 11.15.0", "11.15.0", "", None),  # it contradicts itself
+            ("4.1.8", ">= 4.1.6, < 4.3.0", "4.3.0", "4.1.5, 4.3.0", True),  # broken again after 4.1.5
+            ("2.9.0", "< 3.0.0", "2.5.1, 3.0.0", "", None),
+            ("2.4.0", "< 3.0.0", "2.5.1, 3.0.0", "", True),
+        ]:
+            self.assertIs(self.affected(version, spec, patched, elsewhere), expected, f"{version} in {spec}, {patched}")
 
     def test_an_approval_is_never_read_as_alternatives(self):
         self.assertIs(depbook.in_range("5.0", "<1, >=2"), False)
@@ -133,6 +172,24 @@ class Actions(ProjectTest):
             "v5": depbook.OK,
         }.items():
             self.ask(version, expected)
+
+    def test_a_hole_in_the_middle_of_what_a_tag_may_mean(self):
+        self.sources["https://api.osv.dev"] = [self.listed({"introduced": "3.26.11"}, {"fixed": "3.28.3"})]
+        self.ask("v3", depbook.UNSURE)
+        self.ask("v3.27", depbook.NO)
+        self.ask("v4", depbook.OK)
+
+    def test_a_comment_beside_a_commit_proves_nothing(self):
+        self.sources["https://api.osv.dev"] = [self.listed({"introduced": "0"}, {"fixed": "1.4.1"})]
+        self.decide(name="github/o/a")
+        for commit, expected in {"c" * 40: depbook.OK, "e" * 40: depbook.UNSURE}.items():  # the tag is at c
+            depbook.write(
+                self.project.parent / ".github/workflows/ci.yml", f"steps:\n  - uses: o/a@{commit} # v1.4.1\n"
+            )
+            depbook.feed.cache_clear()
+            code, output = self.run_command("advisories", "--used")
+            self.assertEqual(code, expected, output)
+        self.assertIn("its commit eeeeeeeeeeee isn't the tag v1.4.1", output)
 
     def test_a_range_without_a_fix(self):
         ended = {"database_specific": {"last_known_affected_version_range": "< 3.0.0"}}
@@ -274,6 +331,43 @@ class Whole(ProjectTest):
         self.assertEqual(code, depbook.OK)
         self.assertIn("WARNING stale", output)
 
+    def test_a_misspelled_name_in_a_list_is_not_clean(self):
+        listed = self.root / "list.txt"
+        depbook.write(listed, "npm:lodahs@4.17.20\n")
+        self.sources = {"https://api.osv.dev": []}
+        self.says(depbook.UNSURE, "no registry has 4.17.20", "--from", str(listed))
+        self.lock(lodahs="4.17.20")  # somebody installed it
+        self.sources["registry.npmjs.org"] = {}
+        self.says(depbook.OK, "1 versions in use", "--used", "--from", str(listed))
+
+    def test_each_folder_needs_its_lock_file(self):
+        self.lock("a", b="1.4.1")
+        depbook.write(self.project.parent / "web/package.json", '{"dependencies": {"b": "1.4.1"}}')
+        self.says(depbook.UNSURE, "npm: no lock file for web, so", "--used")
+        self.lock("web", b="1.4.1")
+        self.says(depbook.OK, "versions in use", "--used")
+
+    def test_an_odd_answer_stops_nobody_else(self):
+        self.lock(a="1.4.1", b="1.4.1")
+        self.sources = {
+            "npmjs.org/a/1.4.1": {"repository": ["o/a"]},
+            "npmjs.org/b/1.4.1": {"repository": {"url": 7}},
+        } | self.sources
+        self.says(depbook.OK, "2 versions in use", "--used")
+        self.sources["npmjs.org/b/1.4.1"] = {"repository": "o/b"}
+        odd = feed_advisory("GHSA-1", "< 1.6", name="b") | {"vulnerabilities": 7}
+        self.sources["o/b/security-advisories"] = [odd]
+        self.says(depbook.UNSURE, "2 versions in use", "--used")
+        self.assertIsNone(depbook.number("9" * 5000))
+
+    def test_outside_text_commands_nobody(self):
+        self.lock(a="1.4.1")
+        evil = "x\n::stop-commands::zz\r##[error]y\x1b[2J"
+        self.sources["https://api.osv.dev"] = [osv_advisory("GHSA-1") | {"summary": evil}]
+        output = self.says(depbook.NO, "GHSA-1", "--used")
+        self.assertNotRegex(output, r"(?m)^\s*::|##\[|\x1b|\r")
+        self.assertEqual(depbook.harmless_text("  ::error::x"), "  : :error::x")
+
     def test_a_malicious_release_is_marked(self):
         self.lock(a="1.4.1")
         self.sources["https://api.osv.dev"] = [osv_advisory("MAL-2026-1")]
@@ -305,6 +399,7 @@ class Whole(ProjectTest):
         self.assertIn("Private here", output)
         self.assertNotIn("secret", self.names_asked())
         self.assertNotIn("ours", self.names_asked())
+        self.assertTrue(depbook.is_private("github/acme/x", {"private": ["github:Acme/*"]}))
         self.asked.clear()
         depbook.write(self.project / "config.toml", 'private = ["npm:our*"]\n')
         self.says(depbook.UNSURE, "a * needs an owner", "--used")
@@ -367,6 +462,13 @@ class Kept(unittest.TestCase):
                 self.assertEqual([depbook.fetch_if_changed(self.url)[0] for _ in range(3)], [[1]] * 3)
         self.assertEqual(len(self.asked), 2)  # and a 304 begins another hour
 
+    def test_an_answer_from_the_future_is_asked_about_again(self):
+        self.answers = [(200, b"[1]", {"ETag": '"x"'}), (200, b"[2]", {"ETag": '"y"'})]
+        ahead = time.time() + 9999
+        with mock.patch.object(depbook.time, "time", lambda: ahead):
+            depbook.fetch_if_changed(self.url)
+        self.assertEqual(depbook.fetch_if_changed(self.url)[0], [2])
+
     def test_then_a_feed_is_asked_about_again(self):
         self.answers = [
             (200, b"[1]", {"ETag": '"x"', "Link": "next"}),
@@ -408,12 +510,12 @@ class Connections(unittest.TestCase):
     def setUp(self):
         Connection.opened, Connection.script = [], []
         self.urllib = mock.MagicMock()
-        self.urllib.return_value.__enter__.return_value.read.return_value = b'"urllib"'
+        self.urllib.return_value.open.return_value.__enter__.return_value.read.return_value = b'"urllib"'
         for patch in (
             mock.patch.object(depbook, "KEPT", mock.Mock(spec=[])),
             mock.patch.object(depbook, "tls", lambda: object()),
             mock.patch.object(depbook.http.client, "HTTPSConnection", Connection),
-            mock.patch("urllib.request.urlopen", self.urllib),
+            mock.patch("urllib.request.build_opener", self.urllib),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -438,6 +540,13 @@ class Connections(unittest.TestCase):
             self.assertEqual(depbook.fetch("https://x/1")[0], "urllib")
         with mock.patch.object(depbook, "tls", lambda: None):  # behind a proxy
             self.assertEqual(depbook.fetch("https://x/1")[0], "urllib")
+
+    def test_a_redirect_takes_the_token_to_no_other_host(self):
+        for target, keeps in {"https://api.github.com/2": True, "https://evil.example/": False}.items():
+            request = urllib.request.Request("https://api.github.com/1", headers={"Authorization": "Bearer x"})
+            message = http.client.HTTPMessage()
+            following = depbook.SameHost().redirect_request(request, None, 301, "", message, target)
+            self.assertEqual(following.has_header("Authorization"), keeps, target)
 
     def test_a_timeout_is_not_waited_for_twice(self):
         Connection.script = [TimeoutError()]

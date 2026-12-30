@@ -214,6 +214,16 @@ class Check(ProjectTest):
             code, output = self.run_command("advisories", f"npm:a@{version}")
             self.assertEqual(code, expected, output)
 
+    def test_a_feed_may_write_a_name_its_own_way(self):
+        for key, name in {"npm:a": " A", "pypi:x-y-z": "X.Y_z", "maven:g:a": "g:a"}.items():
+            self.sources["o/a"] = [feed_advisory("GHSA-1", "< 1.6", name=name)]
+            self.sources["pypi.org"] = self.sources["repo1.maven.org"] = {}
+            package = depbook.parse_package(key)[0]
+            depbook.write(self.ours(package), BOOK)
+            depbook.feed.cache_clear()
+            code, output = self.run_command("advisories", f"{key}@1.4.1")
+            self.assertEqual(code, depbook.NO, output)
+
     def test_a_version_no_registry_has_is_not_clean(self):
         self.assertEqual(self.run_command("advisories", "npm:a@1.4.1")[0], depbook.OK)
         del self.sources["registry.npmjs.org"]

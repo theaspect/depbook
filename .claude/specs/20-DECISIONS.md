@@ -2,6 +2,20 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D044 — What a review of 0.4 and 0.5 changed (2026-12-31)
+
+A comparison with 1856 real advisories showed versions called clean that were not:
+- **A range has one bound in each direction.** `< 1.2.4, < 2.0.5` is two ranges, and `= 1.5` always one of its own. Read as one, they hold for no version.
+- **Only a fix that can be compared is a fix.** `n/a`, `none yet` and `master` leave a version above `<= 1.5` in doubt (D023).
+- **A fix on our line proves nothing when it is older than the range,** and one that only shares the major version is "can't tell". This
+  changes D033.
+- **A feed's names are compared as the registry compares them:** `Products.CMFPlone` is `products-cmfplone`.
+- **The version in a comment is checked against the commit** beside it. When they differ the commit is what counts.
+- **`io.github.*`, `ghcr.io/*` and the like have no owner** for a `covers` pattern (D025).
+- **A list given with `--from` proves no installation,** so names in it are looked up in the registry (D017).
+- **Text of others is printed as one harmless line,** since the log of GitHub Actions obeys `::` and `##[`.
+*Why:* each was a wrong "fine", or a way to one. Rejected: "affected" where the text is unclear, which would be wrong as often.
+
 ## D043 — The project says what only warns (2026-12-30)
 
 `warn_only` lists kinds of problems for which `advisories` and `stale` print a warning and exit with 0. By default none. `check` doesn't read

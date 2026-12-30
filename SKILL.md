@@ -106,14 +106,15 @@ advisory every place that has the version must be named.
 - **Docker images** in Dockerfiles, and `docker://` in workflows: `docker:node`, approved by digest.
 - **Copied files** (`*.min.js`, `*.min.css`, `*.jar`), and scripts and styles that HTML and templates load from other sites:
   `audit` wants an approved decision that `pin`s that file. Pin a copy without a text, so any change shows. For a
-  loaded script give the `integrity` hash or the whole address as the text.
+  loaded script give the `integrity` hash or the whole address as the text. Pinning another content than the approved one makes
+  the decision `proposed` again.
 - **Anything else** `audit` can't find by itself: copies with other names, images in compose files, Kubernetes or shell
   scripts, a JDK in a workflow, an address put together in code. Record it as `generic:` or `docker:` and `pin` the file that
   names it, with its version or digest as the text.
 
 ## Rules
 
-- **Only the user approves.** Run `approve`, `reject`, `accept`, `early` and `config` only on their word. Facts approve
+- **Only the user approves.** Run `approve`, `reject`, `accept`, `early`, `limit`, `pin` and `config` only on their word. Facts approve
   nothing.
 - **No secrets in facts.** No project names, tickets, callers or configuration, whatever the group.
 - **Read the license itself,** in the license file at that version's tag or commit. A POM or `package.json` can be wrong: some
@@ -163,7 +164,9 @@ When one person has to approve them, `config approvers=skill:Ann approvers=mcp:A
   requirements file counts as a lock file when every line has a `--hash`, or when pip-compile wrote it from an `.in`.
 - **Gradle:** build files, version catalogs and the wrapper. Those don't say which versions a build gets: a BOM or a
   conflict decides. So depbook also runs `gradlew` with a script of its own, which changes nothing in the project.
-- **GitHub Actions:** workflows and `action.yml`. `approve` both the version and the commit. All actions of one repository
+- **GitHub Actions:** workflows and `action.yml`. `approve` both the version and the commit. Write the full version beside the commit,
+  `# v4.1.2`: when that tag points elsewhere, or is a moving one such as `v4`, the advisories are asked about the commit, and those with
+  a range can't be compared. All actions of one repository
   share an entry: `limit` a version to its workflow when they differ.
 - **Docker images, copied files and loaded scripts:** see above.
 
@@ -434,4 +437,5 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `private` | none | Your own packages, never named to a registry or an advisory source: `config private=maven:com.x.*:* private=npm:@x/*`. A `*` needs an owner, as in `covers`, and `com.x.*` leaves out `com.x` itself |
 | `min_severity` | none | `low`, `medium`, `high` or `critical`: an advisory that every source calls less severe is shown and doesn't count |
 | `warn_only` | none | What `advisories` and `stale` only warn about, with exit 0: `affected`, `unclear` (an advisory that may be about our version), `no-answer` (a source failed, or GitHub's limit), `no-source`, `unread` (a file or lock file is missing, Gradle didn't run), `stale` |
+| `npm_urls` | npm's and yarn's registries | Where lock files may take npm packages from. Anything else is reported, as no advisory is about it. Your own proxy goes here, with the defaults: `config npm_urls=https://registry.npmjs.org npm_urls=https://npm.x.com` |
 | `private_words` | none | Regular expressions `lint` looks for in facts, such as ticket numbers and project names |

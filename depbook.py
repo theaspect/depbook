@@ -20,6 +20,7 @@ import email.utils
 import fnmatch
 import functools
 import hashlib
+import html.parser
 import http.client
 import io
 import json
@@ -66,6 +67,8 @@ CONFIG = {
     "gradle_env": [],  # environment variables Gradle gets beside GRADLE_ENV, such as a private repository's password
     "gradle_plugins": {},  # a plugin's id -> the group:artifact it is decided under
     "maven_urls": ["https://repo1.maven.org/maven2", "https://plugins.gradle.org/m2"],  # asked in turn for dates
+    # Where lock files may take npm packages from; a proxy of your own goes here
+    "npm_urls": ["https://registry.npmjs.org", "https://registry.yarnpkg.com"],
     "abandoned_days": 730,  # check warns when nobody has pushed to the project's repository for this long
     "licenses": [],  # those lint allows; empty allows all
     "private_words": [],  # regular expressions lint looks for in facts, such as ticket numbers and project names
@@ -387,14 +390,18 @@ def load_decisions(project: Path) -> dict[str, Table]:
     return {key: header(entry(project / "decisions", key)) for key in keys(project / "decisions")}
 
 
+# Everybody with an account there gets names below them
+SHARED_GROUPS = r"(io|com|org)\.(github|gitlab|bitbucket|gitee|sourceforge)\."
+
+
 def pattern_problem(pattern: str) -> str:
     """A wildcard may stand only where one publisher owns all the names: anybody can publish npm's lit-something."""
     ecosystem, _, name = pattern.partition(":")
     owned = {
-        "maven": r"([\w-]+(\.[\w-]+)*|[\w-]+(\.[\w-]+)+\.\*):[\w.*-]+",  # com.* would be half of Maven
+        "maven": rf"(?!{SHARED_GROUPS}\*)([\w-]+(\.[\w-]+)*|[\w-]+(\.[\w-]+)+\.\*):[\w.*-]+",  # com.* would be half of Maven
         "npm": r"@[\w.-]+/[\w.*-]+",
         "github": r"[\w.-]+/[\w.*-]+",
-        "docker": r"[\w.-]+(/[\w.-]+)*/[\w.*-]+",
+        "docker": r"([\w-]+|[\w.-]+/[\w.-]+)(/[\w.-]+)*/[\w.*-]+",  # ghcr.io/* would be all of that registry
     }
     try:
         parse_package(pattern.replace("*", "x"))
@@ -421,7 +428,8 @@ def decided_in(decisions: dict[str, Table], key: str) -> str:
 
 
 def is_private(key: str, config: Table) -> bool:
-    return any(fnmatch.fnmatchcase(key, pattern_key(pattern)) for pattern in config["private"])
+    """Whatever the case: GitHub doesn't mind it, and a name sent by mistake can't be taken back."""
+    return any(fnmatch.fnmatchcase(key.lower(), pattern_key(pattern).lower()) for pattern in config["private"])
 
 
 def pattern_key(pattern: str) -> str:
@@ -451,6 +459,8 @@ def number(version: str) -> tuple[tuple[int, ...], bool] | None:
 
     None when it isn't a version: a commit, a word, 4.1.x.
     """
+    if len(version) > 100:  # nobody's version, and int() refuses thousands of digits
+        return None
     match = re.fullmatch(
         r"v?(\d+(?:\.\d+)*)(?:\.(?:Final|RELEASE|GA)"
         r"|([-+]\w[\w.+-]*|\.(?!x\b)[A-Za-z][\w.+-]*|(?:a|b|rc)\d+))?",
@@ -537,8 +547,15 @@ def alternatives(spec: str) -> list[str]:
     spec = spec.replace("\u2264", "<=").replace("\u2265", ">=").replace("=<", "<=")
     spec = re.sub(r"(?<=[\w.])\s+and\s+(?=[<>=])", ", ", spec)
     spec = re.sub(r"(?<![\w.-])v?(\d[\w.-]*)\s+-\s+v?(\d[\w.-]*)", r">=\1 <=\2", spec)
+    # Without spaces only between two versions with a dot: 7.1-7.4.3, but not 8.0.0-alpha.3
+    dotted = r"\d+(?:\.\d+)+"
+    spec = re.sub(rf"(?<![\w.-])({dotted}(?:\.?[A-Za-z]\w*)?)-({dotted})(?![\w.-])", r">=\1 <=\2", spec)
     found = []
     for part in map(str.strip, re.split(r"\|\||;", spec)):
+        maven = r"[\[(][^,\[\]()]*,[^,\[\]()]*[\])]"
+        if re.fullmatch(rf"{maven}(\s*,\s*{maven})*", part):
+            found += re.findall(maven, part)
+            continue
         line = re.fullmatch(r"(\d+(?:\.\d+)*)\s*(<=?\s*(\d[\w.]*))", part)
         if line and line[3].startswith(f"{line[1]}."):  # "10 <10.2.1": of the versions 10
             part = f">={line[1]}, {line[2]}"
@@ -547,35 +564,45 @@ def alternatives(spec: str) -> list[str]:
         if is_mixed or not all(bounds(clause) for clause in clauses):
             found.append(part)
             continue
-        ranges, end = [[]], ""
+        ranges, ends = [[]], {}  # ends: the direction, < or > -> the bound the last range has there
         for clause in clauses:
             operator, bound = (bounds(clause) or [("", "")])[0]
-            is_bare = not re.match(r"[<>=!]", clause)
-            follows_bare = ranges[-1] and not re.match(r"[<>=!]", ranges[-1][-1])
-            # Nothing is below 5.2.9 and above 6.0.0, so a new range starts there
-            is_past = operator.startswith(">") and end and holds(bound, ">=", end)
-            if ranges[-1] and (is_bare or follows_bare or is_past):
+            # A range has one bound in each direction, and nothing is below 5.2.9 and above 6.0.0. = 1.5 is one by itself
+            is_past = operator[0] == ">" and "<" in ends and holds(bound, ">=", ends["<"])
+            if ranges[-1] and (operator[0] == "=" or "=" in ends or operator[0] in ends or is_past):
                 ranges.append([])
-                end = ""
+                ends = {}
             ranges[-1].append(clause)
-            end = bound if operator.startswith("<") else end
+            ends[operator[0]] = bound
         found += [",".join(each) for each in ranges]
     return found
 
 
-def has_own_fix(version: str, spec: str, patched: str, elsewhere: str) -> bool:
-    """Whether the version has the fix made for its own line, 4.1 of 4.1.142: projects write "<= 4.2.15, fixed in 4.2.16"
-    and mean 4.2 only. Of several fixes for one range, those for its major version will do."""
-    ours, fixes = number(version), fixes_in(patched)
-    if not ours or ours[1] or not fixes:
-        return False
+def begins_alike(one: str, other: str, length: int) -> bool:
+    """Whether both are of one line: 4.1.142 and 4.1.136 for the length 2."""
+    first, second = number(one), number(other)
+    return bool(first and second) and (*first[0], 0)[:length] == (*second[0], 0)[:length]
 
-    def of_our(length: int, candidates: list[str]) -> list[str]:
-        start = (*ours[0], 0)[:length]
-        return [fix for fix in candidates if (there := number(fix)) and (*there[0], 0)[:length] == start]
 
-    own = of_our(2, fixes_in(elsewhere) or fixes) or (of_our(1, fixes) if len(fixes) > 1 and spec.strip() else [])
-    return bool(own) and all(holds(version, ">=", fix) for fix in own)
+def after_own_fix(version: str, spec: str, patched: str, elsewhere: str, answer: bool | None) -> bool | None:
+    """The answer for a version inside a range, unless it has the fix made for its own line, 4.1 of 4.1.142: projects
+    write "<= 4.2.15, fixed in 4.2.16" and mean 4.2 only."""
+    ours, found = number(version), bounds(spec) or []
+    if not ours or ours[1] or not fixes_in(patched):
+        return answer
+    lows = [bound for operator, bound in found if operator.startswith(">")]
+
+    def reached(length: int, fixes: list[str]) -> bool:
+        """Whether it has all the fixes that begin like it. One below the range's start was for something else."""
+        own = [fix for fix in fixes if begins_alike(fix, version, length) and all(holds(fix, ">", low) for low in lows)]
+        return bool(own) and all(holds(version, ">=", fix) for fix in own)
+
+    if reached(2, fixes_in(elsewhere) or fixes_in(patched)):
+        # "<= 1.5, fixed in 1.5" contradicts itself
+        is_last = any(operator in ("<=", "=", "==") and holds(version, "==", bound) for operator, bound in found)
+        return None if is_last else False
+    # 2.9 may have what was fixed in 2.5.1 and 3.0, or not
+    return None if len(fixes_in(patched)) > 1 and spec.strip() and reached(1, fixes_in(patched)) else answer
 
 
 def is_affected(version: str, spec: str, patched: str, elsewhere: str = "") -> bool | None:
@@ -583,24 +610,28 @@ def is_affected(version: str, spec: str, patched: str, elsewhere: str = "") -> b
 
     elsewhere: the fixes in all lines of the advisory, for a line that names none.
     """
-    answers = [is_affected_in(version, each, patched, elsewhere) for each in alternatives(spec)]
-    answer = together(answers, all_of=False)
-    return False if answer is not False and has_own_fix(version, spec, patched, elsewhere) else answer
+    answers = []
+    for each in alternatives(spec):
+        answer = is_affected_in(version, each, patched, elsewhere)
+        answers.append(answer if answer is False else after_own_fix(version, each, patched, elsewhere, answer))
+    return together(answers, all_of=False)
 
 
 def is_affected_in(version: str, spec: str, patched: str, elsewhere: str) -> bool | None:
     found = bounds(spec) or []
     fixes = fixes_in(patched)
     reached = {holds(version, ">=", fix) for fix in fixes}
+    known = {holds(version, ">=", fix) for fix in fixes if number(fix) or build_tag(fix)}  # not "none yet", or a commit
     inside = in_range(version, spec)
     is_read = all(number(bound) or build_tag(bound) for _, bound in found)
     if is_read and any(operator in ("<", "<=", "=", "==") for operator, _ in found):
         # A bare 15.0.0 is an end too: people write it for all of 15
         ends = [(operator, bound) for operator, bound in found if operator in ("<", "<=", "==")]
         passed = [end for end in ends if holds(version, "<" if end[0] == "<" else "<=", end[1]) is False]
-        if passed and reached == {False}:  # past its end but below the fix: one of them is wrong
+        next_fix = [fix for fix in fixes if begins_alike(fix, version, 2) and holds(version, ">=", fix) is False]
+        if passed and (known == {False} or next_fix):  # past its end but below the fix: one of them is wrong
             return None
-        if passed and not fixes and not any(is_fixed_after(version, *end, fixes_in(elsewhere)) for end in passed):
+        if passed and not known and not any(is_fixed_after(version, *end, fixes_in(elsewhere)) for end in passed):
             return None
         return inside
     if reached == {True}:  # the range has no end, so the fix is the end
@@ -673,7 +704,7 @@ def action_reports(url: str, repository: str, version: str) -> list[Table]:
             if not lines:
                 continue
             elsewhere = ",".join(patched for _, patched in lines)
-            verdicts = [is_action_affected(version, spec, patched, elsewhere) for spec, patched in lines]
+            verdicts = [is_tag_affected(version, spec, patched, elsewhere) for spec, patched in lines]
             reports[advisory["id"]] = osv_report(advisory, affected_ranges(advisory, name)) | {
                 "affected": together(verdicts, all_of=False)
             }
@@ -713,13 +744,18 @@ def action_ranges(affected: Table) -> list[tuple[str, str]]:
     return found or [(" || ".join(affected.get("versions", [])), "")]
 
 
-def is_action_affected(version: str, spec: str, patched: str, elsewhere: str) -> bool | None:
+def is_tag_affected(version: str, spec: str, patched: str, elsewhere: str) -> bool | None:
     """v4 and v4.1 are tags that move, so they are judged by the first and the last version they may stand for."""
     if version == spec or not re.fullmatch(r"v?\d+(\.\d+)?", version):
         return is_affected(version, spec, patched, elsewhere)
-    missing = 2 - version.count(".")
-    ends = {is_affected(version + part * missing, spec, patched, elsewhere) for part in (".0", ".99999")}
-    return ends.pop() if len(ends) == 1 else None
+    first, last = (version + part * (2 - version.count(".")) for part in (".0", ".99999"))
+    ends = {is_affected(each, spec, patched, elsewhere) for each in (first, last)}
+    between = any(
+        holds(bound, ">", first) and holds(bound, "<=", last)
+        for each in alternatives(spec)
+        for _, bound in bounds(each) or []
+    )
+    return ends.pop() if len(ends) == 1 and not (between and False in ends) else None
 
 
 def is_action(repository: str, commit: str) -> bool:
@@ -790,16 +826,24 @@ def has_fix(repository: str, version: str, patched: str) -> tuple[bool | None, s
     return True, f"its fix {', '.join(fixes)} is in the history of {version}"
 
 
-def feed_reports(repository: str, name: str, version: str) -> tuple[list[Table], set[str]]:
+def feed_name(ecosystem: str, name: str | None) -> str:
+    """A package's name as people write it by hand, made comparable: Products.CMFPlone is products-cmfplone on PyPI."""
+    name = (name or "").strip().lower()
+    return re.sub(r"[-_.]+", "-", name) if ecosystem == "pypi" else name
+
+
+def feed_reports(repository: str, key: str, version: str) -> tuple[list[Table], set[str]]:
     """What a project's own feed (its GitHub Security tab) says about this version, and which packages it names."""
+    ecosystem, name = key.split("/")[0], name_of(key)
     reports, named = [], set()
     # A github: package is the repository itself, and its advisories name it in many ways, or not at all
     whole = name.lower() == repository.lower()
-    names = {name.lower(), *(["", name.lower().split("/")[-1]] if whole else [])}
+    names = {feed_name(ecosystem, name), *(["", name.lower().split("/")[-1]] if whole else [])}
     for advisory in feed(repository):
         packages = [(item.get("package") or {}, item) for item in advisory.get("vulnerabilities") or []]
         named |= {package.get("name") for package, _ in packages if package.get("name")}
-        ours = [item for package, item in packages if (package.get("name") or "").lower() in names]
+        ours = [item for package, item in packages if feed_name(ecosystem, package.get("name")) in names]
+        named |= {name} if ours else set()
         if whole:
             ours = ours or [item for _, item in packages] or [{}]  # {}: no version named, so nobody can tell
             named.add(name)
@@ -808,7 +852,7 @@ def feed_reports(repository: str, name: str, version: str) -> tuple[list[Table],
         ranges = [(item.get("vulnerable_version_range") or "", item.get("patched_versions") or "") for item in ours]
         verdicts, evidence, elsewhere = [], [], ",".join(patched for _, patched in ranges)
         for spec, patched in ranges:
-            verdict = is_affected(version, spec, patched, elsewhere)
+            verdict = (is_tag_affected if whole else is_affected)(version, spec, patched, elsewhere)
             if verdict is None and whole:  # only then does the version surely name a commit of this repository
                 fixed, why = has_fix(repository, version, patched)
                 verdict = False if fixed else None
@@ -914,7 +958,7 @@ def fetch_if_changed(url: str) -> tuple[typing.Any, typing.Any]:
     # A new advisory waits longer than an hour for somebody to run depbook
     minutes = from_environment("DEPBOOK_CACHE_MINUTES", 60, 0, 1440)
     kept = recall(url)
-    if kept and time.time() - kept.get("asked", 0) < minutes * 60:
+    if kept and 0 <= time.time() - kept.get("asked", 0) < minutes * 60:  # below 0: some clock was wrong
         return kept["answer"], {"Link": kept["link"]}
     try:
         answer, headers = fetch(url, etag=kept.get("etag", ""))
@@ -1009,8 +1053,22 @@ def ask(url: str, data: bytes | None, headers: dict[str, str], method: str) -> t
             if response.status < 300:
                 return content, response.headers
     request = urllib.request.Request(url, data, headers, method=method)
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.build_opener(SameHost).open(request, timeout=30) as response:
         return response.read(), response.headers
+
+
+class SameHost(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect, but takes the token to no other host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, ANN201
+        following = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if following and following.host != req.host:
+            following.remove_header("Authorization")
+        return following
+
+
+# What an answer that isn't as documented can raise. It is no answer then, and must not stop the others
+ODD = (OSError, ValueError, LookupError, TypeError, AttributeError)
 
 
 def is_missing(error: Exception) -> bool:
@@ -1019,7 +1077,7 @@ def is_missing(error: Exception) -> bool:
 
 def github_name(address: str | None) -> str:
     """owner/name out of any way to write a repository: https, git@, scm:git:, or npm's github:owner/name."""
-    text = (address or "").strip()
+    text = address.strip() if isinstance(address, str) else ""
     match = re.search(r"github\.com[/:]([\w.-]+/[\w.-]+)", text) or re.fullmatch(r"(?:github:)?([\w.-]+/[\w.-]+)", text)
     name = match[1].removesuffix(".git") if match else ""
     return "" if name.startswith("sponsors/") else name
@@ -1096,7 +1154,7 @@ def find_feeds(wanted: dict[str, str], config: Table, reserve: int) -> tuple[dic
             if repository:
                 remember(name, {"repository": repository})
             return repository, ""
-        except (OSError, ValueError) as error:  # a registry without it is a private package: no source, no failure
+        except ODD as error:  # a registry without it is a private package: no source, no failure
             return "", "" if is_missing(error) else f"{each[0]}: nobody said where its repository is ({error})"
 
     with pool_of_threads() as pool:
@@ -1132,7 +1190,7 @@ def try_feed(repository: str) -> Exception | None:
     """Reads a feed for later. Returns its error, which comes again then."""
     try:
         feed(repository)
-    except (OSError, ValueError) as error:
+    except ODD as error:
         return error
     return None
 
@@ -1191,17 +1249,28 @@ def look_up_advisories(
     exists: bool = False,
     places: Collection[str] = (),
     since: datetime.date | None = None,
+    pins: Iterable[str] = (),
 ) -> Answer:
     """What every source says. NO when any lists an advisory the decision doesn't accept, else UNSURE when
     a source failed, couldn't be compared, or none could answer. exists: we already know that this version does.
-    places: where the project uses it, for what is accepted only somewhere. since: leaves out what was published before."""
-    ecosystem, name = key.split("/")[0], name_of(key)
+    places: where the project uses it, for what is accepted only somewhere. since: leaves out what was published before.
+    pins: the commits really used, where the version is only a comment beside them."""
+    ecosystem, name, title = key.split("/")[0], name_of(key), f"{key}@{version}"
     answers, notes, failed = {}, [], False  # answers: source -> its reports
+    try:
+        other = next((pin for pin in sorted(pins) if pin != commit_of(name, version)), "")
+    except ODD:  # no such tag
+        other = min(pins)
+    if other:
+        notes.append(
+            f"its commit {other[:12]} isn't the tag {version} of its comment, so it was asked about as that commit"
+        )
+        version = other
     if not facts.get("repository") and not feeds_of(key, facts)[0]:
         try:
             repository = repository_of(key, version, config)
             facts = facts | ({"repository": f"https://github.com/{repository}"} if repository else {})
-        except (OSError, ValueError) as error:
+        except ODD as error:
             failed = not is_missing(error)
             notes.append(f"nobody said where its repository is ({error})")
     repositories, pages = feeds_of(key, facts)
@@ -1209,7 +1278,7 @@ def look_up_advisories(
         source = urllib.parse.urlsplit(url).netloc
         try:
             answers[source] = osv_reports(url, config["osv_ecosystems"][ecosystem], name, version)
-        except (OSError, ValueError) as error:
+        except ODD as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
     if not exists and answers and not any(answers.values()):  # OSV says the same about a misspelled name
@@ -1222,7 +1291,7 @@ def look_up_advisories(
             commit = commit_of(name, version)
             reports = osv_commit_reports(url, name, commit) + action_reports(url, name, version)
             is_known = bool(reports) or is_action(name, commit)  # its reviewed list of actions is like npm's
-        except (OSError, ValueError) as error:
+        except ODD as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
             continue
@@ -1233,8 +1302,8 @@ def look_up_advisories(
     for repository in repositories:
         source = f"github.com/{repository}"
         try:
-            reports, named = feed_reports(repository, name, version)
-        except (OSError, ValueError) as error:
+            reports, named = feed_reports(repository, key, version)
+        except ODD as error:
             failed = True
             notes.append(f"{source}: no answer ({error})")
             continue
@@ -1276,7 +1345,7 @@ def look_up_advisories(
         ]
     asked = ", ".join(answers) or "nobody could answer"
     window = f" published since {since}" if since else ""
-    lines.append(f"Advisories for {key}@{version}: {len(groups) or 'none'}{window} (asked: {asked})")
+    lines.append(f"Advisories for {title}: {len(groups) or 'none'}{window} (asked: {asked})")
     problems = {"no-answer"} if failed else set() if answers else {"no-source"}
     for group in groups:
         identifier = min((each["id"] for _, each in group), key=lambda text: (not text.startswith("GHSA"), text))
@@ -1315,8 +1384,14 @@ def is_below(severities: list[str], least: str) -> bool:
 
 
 def print_answer(answer: Answer) -> set[str]:
-    print("\n".join(answer.lines))
+    print("\n".join(map(harmless_text, answer.lines)))
     return answer.problems
+
+
+def harmless_text(line: str) -> str:
+    """One line without what a terminal or the log of GitHub Actions would obey: ::command:: or ##[command]."""
+    line = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", line).replace("##[", "## [")
+    return re.sub(r"^(\s*)::", r"\1: :", line)
 
 
 def verdict_of(problems: Iterable[str]) -> int:
@@ -1580,6 +1655,7 @@ class Usage:
         self.places: dict[Keyed, set[str]] = {}  # (key, version) -> the lock files or Gradle projects that have it
         self.loaded: list[tuple[str, str, str]] = []  # (file, address, tag): what a page loads from elsewhere
         self.vendored: list[str] = []  # other people's files, copied into the project
+        self.pins: dict[Keyed, set[str]] = {}  # (an action, the version in its comment) -> the commits really used
 
     def name(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix()
@@ -1723,13 +1799,33 @@ def read_dockerfile(path: Path, usage: Usage, _: Table) -> None:
 
 def read_page(path: Path, usage: Usage, _: Table) -> None:
     text = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8", errors="replace"), flags=re.DOTALL)
+    page = Page()
+    page.feed(text)
+    page.close()
+    found = page.found  # and what a template hides from a browser's eye
     for tag in re.findall(r"<(?:script|link)\b[^>]*>", text, re.IGNORECASE):
         address = re.search(r"""\b(?:src|href)\s*=\s*["']((?:https?:)?//[^"']+)""", tag, re.IGNORECASE)
         is_code = tag[:7].lower() == "<script" or re.search(
             r"""\brel\s*=\s*["']?[^"'>]*stylesheet""", tag, re.IGNORECASE
         )
         if address and is_code:
-            usage.loaded.append((usage.name(path), address[1], tag))
+            found[address[1]] = tag
+    usage.loaded += [(usage.name(path), address, tag) for address, tag in found.items()]
+
+
+class Page(html.parser.HTMLParser):
+    """What a page loads from other sites, the way a browser reads it: also without quotes, or with a > in a value."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: dict[str, str] = {}  # address -> the tag
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(reversed(attrs))  # of two with one name the first counts
+        address = (values.get("src") or values.get("href") or "").strip()
+        is_code = tag == "script" or (tag == "link" and "stylesheet" in (values.get("rel") or "").lower())
+        if is_code and re.match(r"(https?:)?//", address, re.IGNORECASE):
+            self.found[address] = self.get_starttag_text() or ""
 
 
 def read_vendored(path: Path, usage: Usage, _: Table) -> None:
@@ -1808,6 +1904,36 @@ def read_package_json(path: Path, usage: Usage, _: Table) -> None:
             usage.declare("npm", name, spec, path)
 
 
+def read_pnpm_workspace(path: Path, usage: Usage, _: Table) -> None:
+    """Its overrides, where newer pnpm keeps them. One per line, as in pnpm's lock file."""
+    section = re.search(r"^overrides:[^\n]*\n((?:[ \t]+[^\n]*\n|\s*\n|#[^\n]*\n)*)", read(path) + "\n", re.MULTILINE)
+    for line in section[1].splitlines() if section else []:
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        match = re.fullmatch(r"""\s+(['"]?)(.+?)\1:\s+(['"]?)([^'"#]+?)\3\s*(?:#.*)?""", line)
+        if not match:
+            usage.notes.append(f"{usage.name(path)}: can't read the override {line.strip()}")
+            continue
+        for name, spec in overrides_in({match[2]: match[4]}):
+            usage.declare("npm", name, spec, path)
+
+
+def note_other_sources(path: Path, usage: Usage, config: Table, found: Iterable[tuple[str, str]]) -> None:
+    """A lock file can take a package from anywhere, and then the registry's advisories say nothing about it."""
+    others = {}
+    for name, address in found:
+        base = next((url for url in config["npm_urls"] if address.startswith(f"{url.rstrip('/')}/")), None)
+        inside = urllib.parse.unquote(address[len(base) :]).strip("/") if base else ""
+        if is_private(f"npm/{name}", config) or inside.startswith(f"{name}/-/"):
+            continue
+        others.setdefault(urllib.parse.urlsplit(address).netloc or address, []).append(name)
+    usage.notes += [
+        f"{usage.name(path)}: not the registry's package, but from {host}: {', '.join(names[:5])}"
+        f"{f' and {len(names) - 5} more' if len(names) > 5 else ''}"
+        for host, names in others.items()
+    ]
+
+
 def overrides_in(table: Table, parent: str = "") -> Iterator[tuple[str, str]]:
     """The versions a project forces on what others bring: npm nests them, yarn writes a/b, pnpm a>b."""
     for selector, value in table.items():
@@ -1826,9 +1952,15 @@ def overrides_in(table: Table, parent: str = "") -> Iterator[tuple[str, str]]:
             yield name, value
 
 
-def read_package_lock(path: Path, usage: Usage, _: Table) -> None:
+def read_package_lock(path: Path, usage: Usage, config: Table) -> None:
     data = json.loads(read(path))
     if "packages" in data:
+        resolved = [
+            (item.get("name") or where.rpartition("node_modules/")[2], item["resolved"])
+            for where, item in data["packages"].items()
+            if "node_modules/" in where and not item.get("link") and "://" in (item.get("resolved") or "")
+        ]
+        note_other_sources(path, usage, config, resolved)
         usage.lock(
             "npm",
             path,
@@ -1839,23 +1971,30 @@ def read_package_lock(path: Path, usage: Usage, _: Table) -> None:
             ],
         )
         return
-    found, waiting = [], [data.get("dependencies", {})]
+    found, resolved, waiting = [], [], [data.get("dependencies", {})]
     while waiting:  # version 1 nests them
         for name, item in waiting.pop().items():
             alias = re.fullmatch(r"npm:(@?[^@]+)@(.+)", item["version"])
             found.append((alias[1], alias[2]) if alias else (name, item["version"]))
+            resolved += [(found[-1][0], item["resolved"])] if "://" in (item.get("resolved") or "") else []
             waiting.append(item.get("dependencies", {}))
+    note_other_sources(path, usage, config, resolved)
     usage.lock("npm", path, found)
 
 
-def read_yarn_lock(path: Path, usage: Usage, _: Table) -> None:
-    found = []
+def read_yarn_lock(path: Path, usage: Usage, config: Table) -> None:
+    found, resolved = [], []
     for block in re.split(r"\n\s*\n", read(path)):
         head = re.search(r'^"?(@?[^@\s"#]+)@(?:npm:(@?[^@\s",]+)@)?.*:$', block, re.MULTILINE)
         version = re.search(r'^  version:? "?([^"\n]+)"?$', block, re.MULTILINE)
         resolution = re.search(r'^  resolution: "(@?[^@"]+)@npm:', block, re.MULTILINE)  # yarn 2 and later
         if head and version and not version[1].endswith("-use.local"):
             found.append((resolution[1] if resolution else head[2] or head[1], version[1]))
+            address = re.search(
+                r'^  (?:resolved "|resolution: "[^"]*?@)((?:git|https?)[^"]*://[^"]+)"', block, re.MULTILINE
+            )
+            resolved += [(found[-1][0], address[1])] if address else []
+    note_other_sources(path, usage, config, resolved)
     usage.lock("npm", path, found)
 
 
@@ -1963,7 +2102,8 @@ def read_python_lock(path: Path, usage: Usage, _: Table) -> None:
 
 
 def read_workflow(path: Path, usage: Usage, _: Table) -> None:
-    uses = r"""^\s*(?:-\s*)?["']?uses["']?\s*:\s*["']?([^\s"'#]+)["']?[ \t]*(?:#[ \t]*(\S+))?"""
+    # Also in one line: - { uses: owner/action@commit }
+    uses = r"""(?:^|[{,])\s*(?:-\s*)?["']?uses["']?\s*:\s*["']?([^\s"'#,}]+)["']?[ \t},\]]*(?:#[ \t]*(\S+))?"""
     for target, label in re.findall(uses, read(path), re.MULTILINE):
         if target.startswith("./"):
             continue
@@ -2102,6 +2242,7 @@ def read_gradle_wrapper(path: Path, usage: Usage, _: Table) -> None:
 
 REQUIREMENTS = r"(.*/)?([\w.-]*requirements[\w.-]*|requirements/[\w.-]+)\.(txt|in)"
 READERS = [
+    (r"(.*/)?pnpm-workspace\.yaml", read_pnpm_workspace),
     (r"(.*/)?package\.json", read_package_json),
     (r"(.*/)?(package-lock|npm-shrinkwrap)\.json", read_package_lock),
     (r"(.*/)?yarn\.lock", read_yarn_lock),
@@ -2371,9 +2512,9 @@ def audit(options: argparse.Namespace) -> int:
     declared = {each.key for each in usage.declared}
     used = declared.union(*(versions for _, _, versions in usage.locks))
     for (key, version), places in usage.places.items():
-        if key in declared:  # its other copies are what other packages asked for
-            continue
         decision = decisions.get(decided_in(decisions, key), {})
+        if key in declared and not decision.get("via"):  # its other copies are what other packages asked for
+            continue
         if decision.get("status") == "rejected":
             findings[NO, f"{key}: Rejected here, but another package brings it in"] = []
         elif decision.get("status") == "approved":
@@ -2388,7 +2529,7 @@ def audit(options: argparse.Namespace) -> int:
     findings |= {(UNSURE, note): [] for note in unread(usage)}
     for (verdict, text), files in sorted(findings.items()):
         where = f" ({', '.join(dict.fromkeys(files))})" if files else ""
-        print(f"{'NO' if verdict == NO else 'UNSURE':<7}{text}{where}")
+        print(harmless_text(f"{'NO' if verdict == NO else 'UNSURE':<7}{text}{where}"))
     print(f"{len(declared)} declared, {len(used - declared)} more come with them")
     if waiting:
         print(f"Only Gradle knows the versions of: {', '.join(sorted(waiting))}")
@@ -2443,6 +2584,8 @@ def releases_in_use(usage: Usage, elsewhere: Collection[str]) -> set[Keyed]:
     locked = set(usage.places)
     for each in usage.declared:
         versions = {each.label} if number(each.label) else usage.versions_of(each)
+        if number(each.label) and each.key.startswith("github/") and re.fullmatch(r"[0-9a-f]{40}", each.spec or ""):
+            usage.pins.setdefault((each.key, each.label), set()).add(each.spec or "")
         for release in {(each.key, version) for version in versions}:
             releases.add(release)
             if release not in locked:
@@ -2478,22 +2621,36 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
     elif options.used:
         usage, decisions = look_at_use(project, config, options)
     releases = cached | releases_in_use(usage, {key for key, _ in cached})
-    releases |= listed_releases(options.file) if options.file else set()
+    typed = listed_releases(options.file) - releases if options.file else set()  # nobody has installed these for sure
+    releases |= typed
     if not releases and (places or not options.used):
         raise DepbookError("No versions there, so nothing was asked")
-    locked = {name for name, _, _ in usage.locks} | ({"maven"} if cached else set())
-    for ecosystem in sorted(({each.key.split("/")[0] for each in usage.declared} & {"npm", "pypi", "maven"}) - locked):
-        usage.notes.append(f"{ecosystem}: no lock file, so what its packages bring along wasn't checked")
+    usage.notes += without_lock(usage, {"npm", "pypi"} if cached else {"npm", "pypi", "maven"})
     private = {release for release in releases if is_private(release[0], config)}
     if private:
         print(f"Private, so nobody was asked about: {', '.join(sorted({key for key, _ in private}))}")
     others = sources(project, config)
     facts = {key: facts_for(project, config, decisions, key, others) for key, _ in releases}
-    problems = report_releases(releases - private, usage, facts, config, decisions, options.since)
+    problems = report_releases(releases - private, usage, facts, config, decisions, options.since, typed)
     for note in unread(usage):
         problems.add("unread")
-        print(f"UNSURE {note}")
+        print(harmless_text(f"UNSURE {note}"))
     return conclude(problems, config)
+
+
+def without_lock(usage: Usage, ecosystems: set[str]) -> list[str]:
+    """What nobody could look up, since no lock file at a folder or above says what its packages bring along."""
+    folders = {(each.key.split("/")[0], (usage.root / each.source).parent) for each in usage.declared}
+    open_ends = {}
+    for ecosystem, folder in sorted(folders):
+        if ecosystem in ecosystems and not any(
+            name == ecosystem and folder.is_relative_to(where) for name, where, _ in usage.locks
+        ):
+            open_ends.setdefault(ecosystem, []).append("the root" if folder == usage.root else usage.name(folder))
+    return [
+        f"{ecosystem}: no lock file for {', '.join(names)}, so what its packages bring along wasn't checked"
+        for ecosystem, names in open_ends.items()
+    ]
 
 
 def report_releases(
@@ -2503,6 +2660,7 @@ def report_releases(
     config: Table,
     decisions: dict[str, Table],
     since: datetime.date | None,
+    typed: Collection[Keyed] = (),
 ) -> set[str]:
     """Prints what the sources have on any of them, and returns the problems."""
     known = [release for release in sorted(releases) if release[0].split("/")[0] in config["osv_ecosystems"]]
@@ -2510,7 +2668,7 @@ def report_releases(
     for url in config["osv_urls"] if known else []:
         try:
             listed |= osv_listed(url, known, config)
-        except (OSError, ValueError) as error:
+        except ODD as error:
             notes.append(f"{urllib.parse.urlsplit(url).netloc}: no answer ({error})")
     wanted = {
         key: version for key, version in known if not facts[key].get("repository") and not feeds_of(key, facts[key])[0]
@@ -2520,13 +2678,17 @@ def report_releases(
     reserve = len(own) + 5 * sum(key.startswith("github/") for key in facts)
     found, unread_keys, more = find_feeds(wanted, config, reserve)
     notes += more
+    unproven = [each for each in known if each in typed and each[0] not in found]
+    with pool_of_threads() as pool:
+        problems_found = pool.map(lambda each: why_unknown(*each, config), unproven)
+        notes += [f"{key}: {why}" for (key, _), why in zip(unproven, problems_found, strict=True) if why]
     silent, noisy = set(), []
     for key, version in sorted(releases):
         if key in found:
             facts[key] = facts[key] | {"repository": f"https://github.com/{found[key]}"}
         if (key, version) in known and (key, version) not in listed:
             has_source = bool(feeds_of(key, facts[key])[0])
-            if not has_source or (key in found and not is_in_feed(found[key], key, version)):
+            if not has_source or (key in found and not is_in_feed(found[key], key, version)):  # odd ones are noisy
                 silent |= set() if has_source or key in unread_keys else {key}
                 continue
         noisy.append((key, version))
@@ -2534,8 +2696,9 @@ def report_releases(
     def look_up(release: Keyed) -> Answer:
         key, version = release
         decision, places = decisions.get(decided_in(decisions, key), {}), usage.places.get(release, ())
-        # exists: somebody installed it
-        return look_up_advisories(key, version, facts[key], config, decision, exists=True, places=places, since=since)
+        # Somebody installed what a lock file names, so it exists
+        exists, pins = release not in typed, usage.pins.get(release, ())
+        return look_up_advisories(key, version, facts[key], config, decision, exists, places, since, pins)
 
     with pool_of_threads() as pool:
         # Packages of one repository, asked about at the same time, would each fetch its feed
@@ -2550,13 +2713,16 @@ def report_releases(
         print(f"Only OSV was asked, as no GitHub repository is known, about: {', '.join(sorted(silent))}")
     for note in notes:
         problems.add("no-answer")
-        print(f"UNSURE {note}")
+        print(harmless_text(f"UNSURE {note}"))
     return problems
 
 
 def is_in_feed(repository: str, key: str, version: str) -> bool:
     """Whether the project's own feed has anything on this version, be it only "can't tell"."""
-    return any(each["affected"] is not False for each in feed_reports(repository, name_of(key), version)[0])
+    try:
+        return any(each["affected"] is not False for each in feed_reports(repository, key, version)[0])
+    except ODD:  # it is looked up again, and then says why
+        return True
 
 
 def osv_listed(url: str, releases: list[Keyed], config: Table) -> set[Keyed]:
@@ -3088,6 +3254,12 @@ def forget_yes(decision: Table) -> None:
         decision.pop(name, None)
 
 
+def ask_again(decision: Table) -> None:
+    if decision.get("status") == "approved":
+        forget_yes(decision)
+        decision["status"] = "proposed"
+
+
 def forget_limits(decision: Table) -> None:
     """A range that is gone takes its limit along, or it would come back with the range."""
     for spec in decision.get("only", {}).keys() - set(decision["versions"]):
@@ -3101,6 +3273,7 @@ def limit(options: argparse.Namespace) -> int:
         table = decision.setdefault("only", {})
         if options.drop:
             drop(table, options.versions)
+            ask_again(decision)  # it would hold everywhere
             return
         if options.versions not in decision["versions"]:
             raise DepbookError(f"Its versions are {' or '.join(decision['versions'])}. Give one of them, as written")
@@ -3124,6 +3297,8 @@ def pin(options: argparse.Namespace) -> int:
         problem = pin_problem(root, file, terms)
         if problem:
             raise DepbookError(problem)
+        if table.get(file, terms) != terms:  # another content than the user said yes to
+            ask_again(decision)
         table[file] = terms
 
     return change_decision(options.package, change)

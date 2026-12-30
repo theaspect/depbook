@@ -44,9 +44,29 @@ class Decisions(UsageTest):
 
     def test_a_wildcard_needs_an_owner(self):
         self.decide()
-        for pattern in ("npm:lit-*", "npm:*", "maven:com.*:*", "maven:*:a", "pypi:a*", "generic:x*", "npm:@s/a@1"):
+        shared = ("docker:ghcr.io/*", "docker:localhost:5000/*", "maven:io.github.*:*", "maven:com.github.*:*")
+        for pattern in (
+            "npm:lit-*",
+            "npm:*",
+            "maven:com.*:*",
+            "maven:*:a",
+            "pypi:a*",
+            "generic:x*",
+            "npm:@s/a@1",
+            *shared,
+        ):
             self.assertEqual(self.run_command("set", "npm:a", f"covers={pattern}")[0], depbook.UNSURE, pattern)
-        for pattern in ("npm:@s/*", "npm:b", "maven:io.x:*", "maven:com.x.*:*", "github:o/*", "docker:o/*"):
+        for pattern in (
+            "npm:@s/*",
+            "npm:b",
+            "maven:io.x:*",
+            "maven:com.x.*:*",
+            "github:o/*",
+            "docker:o/*",
+            "docker:ghcr.io/o/*",
+            "maven:io.github.o:*",
+            "maven:io.github.o.*:*",
+        ):
             self.says(depbook.OK, "proposed", "set", "npm:a", f"covers={pattern}")  # a new question for the user
         self.decide(DECISION.replace("scope", 'covers = ["npm:*"]\nscope'))  # written by hand
         self.assertIn("no decision", self.run_command("check", "npm:b@1.4.1")[1])
@@ -70,6 +90,15 @@ class Decisions(UsageTest):
         self.says(depbook.OK, "outside what is approved here: npm/a@1.5.0", "audit")
         self.run_command("set", "npm:a", "via=npm:a-parent")  # held on purpose
         self.says(depbook.NO, "outside ~1.4.0. Another package brings it in", "audit")
+
+    def test_what_is_held_counts_in_every_copy(self):
+        self.file("package.json", {"overrides": {"parent": {"a": "1.4.1"}}})
+        packages = {"node_modules/a": {"version": "1.4.1"}, "node_modules/x/node_modules/a": {"version": "1.1.0"}}
+        self.file("package-lock.json", {"packages": packages})
+        self.decide()
+        self.assertEqual(self.run_command("audit")[0], depbook.OK)
+        self.run_command("set", "npm:a", "via=npm:parent")
+        self.says(depbook.NO, "npm/a@1.1.0: Not approved: 1.1.0 is outside ~1.4.0", "audit")
 
     def test_overrides_need_a_decision(self):
         self.file(
@@ -230,6 +259,29 @@ class Decisions(UsageTest):
         self.says(depbook.UNSURE, "no longer has 9.9", "pin", "npm:a", "web/main.html", "9.9")
         self.decide(DECISION.replace("approved", "proposed") + "")
         self.assertEqual(self.run_command("audit")[0], depbook.NO)
+
+    def test_a_page_is_read_as_a_browser_does(self):
+        for tag in (
+            "<script src=https://cdn/x.js></script>",
+            '<script data-x="a>b" src="https://cdn/x.js"></script>',
+            '<script data-src="/own.js" src="//cdn/x.js"></script>',
+            "<LINK HREF='https://cdn/x.css' REL=StyleSheet>",
+        ):
+            self.file("main.html", f"<p>{tag}")
+            self.says(depbook.NO, "main.html loads", "audit")
+        self.file("main.html", '<link rel="icon" href="https://cdn/i"><script src="/own.js"></script>')
+        self.assertEqual(self.run_command("audit")[0], depbook.OK)
+
+    def test_another_content_is_another_question(self):
+        self.decide()
+        self.file("x.min.js", "one")
+        self.assertNotIn("proposed", self.run_command("pin", "npm:a", "x.min.js")[1])
+        self.assertNotIn("proposed", self.run_command("pin", "npm:a", "x.min.js")[1])
+        self.file("x.min.js", "two")
+        self.assertIn("proposed", self.run_command("pin", "npm:a", "x.min.js")[1])
+        self.run_command("approve", "npm:a")
+        self.run_command("limit", "npm:a", "~1.4.0", "x.min.js")
+        self.assertIn("proposed", self.run_command("limit", "npm:a", "~1.4.0", "--drop")[1])
 
     # Who, when and why
 
