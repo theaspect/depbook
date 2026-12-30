@@ -43,7 +43,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.5.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.5.1"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -538,9 +538,15 @@ def fixes_in(patched: str) -> list[str]:
     return [fix for fix in fixes if fix]
 
 
+def from_start(found: re.Match[str]) -> str:
+    """'7.0.0 < 7.28.0' -> '>=7.0.0 <7.28.0'"""
+    before, start, operator, end = found.groups()
+    return f"{before} >={start} {operator}{end}" if holds(start, "<", end) else found[0]
+
+
 def alternatives(spec: str) -> list[str]:
     """An advisory's range as ranges that bounds can read, one of which must hold. People write them by hand:
-    "10 <10.2.1 || 3 <3.1.3", "2.19.0 - 2.21.0", "< 5.2.9, >= 6.0.0 < 6.2.8". What can't be read stays as it is.
+    "7.0.0 < 7.28.0; 8.0.0 < 8.5.0", "2.19.0 - 2.21.0", "< 5.2.9, >= 6.0.0 < 6.2.8". What can't be read stays as it is.
 
     Not for approvals: there "<1, >=2" is a mistake, and must not approve nearly everything.
     """
@@ -550,17 +556,16 @@ def alternatives(spec: str) -> list[str]:
     # Without spaces only between two versions with a dot: 7.1-7.4.3, but not 8.0.0-alpha.3
     dotted = r"\d+(?:\.\d+)+"
     spec = re.sub(rf"(?<![\w.-])({dotted}(?:\.?[A-Za-z]\w*)?)-({dotted})(?![\w.-])", r">=\1 <=\2", spec)
+    # A version before < is where the range starts, unless it isn't below the end
+    spec = re.sub(r"(^|[,;|])\s*v?(\d[\w.-]*)\s*(<=?)\s*v?(\d[\w.-]*)", from_start, spec)
     found = []
     for part in map(str.strip, re.split(r"\|\||;", spec)):
         maven = r"[\[(][^,\[\]()]*,[^,\[\]()]*[\])]"
         if re.fullmatch(rf"{maven}(\s*,\s*{maven})*", part):
             found += re.findall(maven, part)
             continue
-        line = re.fullmatch(r"(\d+(?:\.\d+)*)\s*(<=?\s*(\d[\w.]*))", part)
-        if line and line[3].startswith(f"{line[1]}."):  # "10 <10.2.1": of the versions 10
-            part = f">={line[1]}, {line[2]}"
         clauses = [clause for clause in re.split(r"\s*,\s*|(?<=\w)\s*(?=[<>=])", part) if clause]
-        is_mixed = re.match(r"[^<>=,]+\s[<>=]", part)  # "4.1.91 <= 4.1.117" may mean anything
+        is_mixed = re.match(r"[^<>=,]+\s[<>=]", part)  # "7.5 < 7.1" may mean anything
         if is_mixed or not all(bounds(clause) for clause in clauses):
             found.append(part)
             continue

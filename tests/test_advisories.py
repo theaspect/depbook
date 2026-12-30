@@ -50,7 +50,7 @@ class HandwrittenRanges(unittest.TestCase):
             ("6.0.0", "< 7.5, >= 7.0", False),
             ("1.0.0", ">= 0.5 || all versions", True),
             ("0.1.0", ">= 0.5 || all versions", None),
-            ("4.1.100.Final", "4.1.91.Final =< 4.1.117.Final", None),
+            ("4.1.100.Final", "4.1.91.Final =< 4.1.117.Final", True),
             ("3.3.0", ">=8.0.0<=8.3.0", False),
             ("8.1.0", ">=8.0.0<=8.3.0", True),
             ("7.29.7", "8.0.0-alpha.0 - 8.0.0-alpha.3", False),
@@ -58,6 +58,27 @@ class HandwrittenRanges(unittest.TestCase):
             ("5.29.0", "< 5.28.3; >= 6.0.0 < 6.11.0", False),
         ]:
             self.assertIs(self.affected(version, spec), expected, f"{version} in {spec}")
+
+    def test_a_version_before_the_sign_is_the_start(self):
+        undici, fixes = "< 6.27.0; 7.0.0 < 7.28.0; 8.0.0 < 8.5.0   ", "6.27.0; 7.28.0; 8.5.0"
+        commas = undici.replace(";", ",")
+        for version, spec, patched, expected in [
+            ("6.26.0", undici, fixes, True),
+            ("6.27.0", undici, fixes, False),
+            ("7.0.0", undici, fixes, True),
+            ("7.27.9", undici, fixes, True),
+            ("7.28.0", undici, fixes, False),
+            ("7.30.5", undici, fixes, False),
+            ("8.4.9", undici, fixes, True),
+            ("8.5.0", undici, fixes, False),
+            ("7.27.9", commas, fixes, True),
+            ("7.30.5", commas, fixes, False),
+            ("7.30.5", "8.0.0 < 8.5.0", "8.5.0", False),
+            ("7.30.5", "7.23.0 < 7.28.0; < 8.2.0", "7.28.0; 8.2.0", None),  # does < 8.2.0 mean 8 only?
+            ("7.3.0", "7.5.0 < 7.1.0", "", None),  # the start is above the end
+            ("1.7.0", "1.0 < 1.5 < 2.0", "", True),
+        ]:
+            self.assertIs(self.affected(version, spec, patched), expected, f"{version} in {spec}, {patched}")
 
     def test_one_bound_in_each_direction(self):
         for version, spec, patched, expected in [

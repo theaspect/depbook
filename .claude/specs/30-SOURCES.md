@@ -27,7 +27,7 @@ How the services depbook asks behave. Read it before changing a request, and add
   when it doesn't, and answers 404 for a commit it doesn't know. Short commits and tags work. With `per_page=1&page=2` it
   leaves out the changed files: 15 KB for 5046 commits of llama.cpp.
 - Ranges seen in feeds on 2026-12-29: `10 <10.2.1 || 3 <3.1.3` (minimatch), `>= 2.0.0 < 5.2.10, >= 6.0.0 < 6.2.9` (ws),
-  `2.19.0 - 2.21.0` (Jackson), `=< 5.8.1`, `≤ 3.4.1`, `>= 8.1.0 and < 10.2.10`.
+  `2.19.0 - 2.21.0` (Jackson), `7.0.0 < 7.28.0; 8.0.0 < 8.5.0` (undici), `=< 5.8.1`, `≤ 3.4.1`, `>= 8.1.0 and < 10.2.10`.
 - One advisory can list several packages, such as the project's forks, each with its own range.
 - Calls an hour, by [its documentation](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) on
   2026-12-30: 60 without a token, 5,000 for a user, 1,000 for a repository's `GITHUB_TOKEN` in Actions (15,000 in Enterprise
