@@ -81,6 +81,7 @@ class ProjectTest(unittest.TestCase):
                     "DEPBOOK_HOME": str(self.home),
                     "GRADLE_USER_HOME": str(root / "gradle"),
                     "DEPBOOK_CACHE": str(root / "cache"),
+                    "GITHUB_ACTIONS": "",  # there warnings are written another way
                 },
             ),
             mock.patch.dict(depbook.GITHUB, {"left": None, "until": 0.0}),
