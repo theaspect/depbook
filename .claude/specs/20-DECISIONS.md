@@ -2,6 +2,15 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D047 — The project says what the approver is asked about (2026-12-30)
+
+`approvers_decide`: `none`, `new` packages, also new `major` versions, or `all`. The approver's yes is kept in the decision as `first`, with
+its versions, `covers` and folders. An update needs only a name, and anything wider than that yes goes back to the approver.
+`limit` with other folders than before makes a decision `proposed` again, with or without approvers: it kept the name of who had approved less.
+*Why:* whether to trust a package at all is a rare question for one person, and its updates are many. The default is `new`, by the user's
+choice, so a project that has `approvers` asks less after this update: `all` is what it did before. Rejected: a switch for new packages only,
+since projects differ on major versions; the first yes from git's history, which the file alone doesn't show.
+
 ## D046 — When a clear range and the fixes disagree, depbook doesn't choose (2026-12-30)
 
 `7.23.0 < 7.28.0; < 8.2.0`, fixed in `7.28.0; 8.2.0`, holds for 7.30.5, which is newer than the fix for its major version. That stays

@@ -48,7 +48,7 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `approve npm:vite [--versions "~7.3.8"] [--why "..."] [--by "Ann"] [--link <url>]` | Records a yes: whose, and where it is written. A later one replaces both |
 | `reject npm:vite "reason"` | Records the user's no. Keep it, so nobody proposes the package again |
 | `accept npm:vite GHSA-... "reason" [--versions "~7.3.8"] [--in docs] [--until 2027-02-01]` | This advisory, or warning of `check`, doesn't count for us, in those versions and folders, up to that day |
-| `limit npm:vite "~6.4.0" old-app` | Approves that range, one of its `versions`, only for these folders or files |
+| `limit npm:vite "~6.4.0" old-app` | Approves that range, one of its `versions`, only for these folders or files. Other folders than before make it `proposed` again |
 | `pin generic:chart.js web/chart.min.js ["text"]` | Ties the decision to a file: to its content, or to a text it must hold, such as a digest |
 | `origin npm:vite added --by "Ann" --why "..." [--date 2026-12-01] [--link <url>]` | Who brought it in |
 | `origin npm:vite updated --by "Ann" --from 7.3.7 --to 7.3.8 --why "..."` | Who last changed its version. Replaces the last one |
@@ -155,6 +155,18 @@ They run with all the rights of the user, in every project on the machine, and w
 
 When one person has to approve them, `config approvers=skill:Ann approvers=mcp:Ann`. Then `approve` wants `--by Ann` and a
 `--link` to where that is written, whoever else said yes.
+
+`config approvers_decide=major` says what Ann is asked about. For the rest `approve --by <who>` is enough:
+
+| Level | Ann decides on |
+| --- | --- |
+| `none` | Nothing: the user's yes is enough, as without `approvers` |
+| `new` | New packages. This is the default |
+| `major` | Also new major versions, by the first number: 1 to 2, not 0.4 to 0.5. A range without an end, and a commit, count as new |
+| `all` | Every version |
+
+Her last yes stays in the decision, under `first`. With `new` and `major` she decides again when `covers` changes, when a `limit` goes
+or gets other folders, after a `reject`, and when somebody else becomes the approver.
 
 ## What the project uses
 
@@ -435,6 +447,7 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `pin_actions` | true | Whether `audit` wants GitHub Actions pinned by commit |
 | `pin_images` | true | Whether `audit` wants Docker images pinned by digest |
 | `approvers` | none | Who alone may approve in an ecosystem, with a link: `config approvers=skill:Ann` |
+| `approvers_decide` | new | What the approver is asked about: `none`, `new` packages, also `major` versions, or `all` |
 | `require_origin` | false | Whether `lint` wants an `origin ... added` for each approved package |
 | `abandoned_days` | 730 | See `abandoned` above |
 | `licenses` | all | Those `lint` allows, by SPDX name: `config licenses=MIT licenses=Apache-2.0` |

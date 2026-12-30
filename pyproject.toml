@@ -1,6 +1,6 @@
 [project]
 name = "depbook"
-version = "0.5.1"
+version = "0.6.0"
 description = "What you know about each third-party dependency and what each project decided about it, in small files an AI agent can query"
 readme = "README.md"
 license = "Apache-2.0"

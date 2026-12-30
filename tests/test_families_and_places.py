@@ -12,6 +12,9 @@ from tests.test_usage import Usage as UsageTest
 DIGEST = f"sha256:{'d' * 64}"
 
 
+FIRST = '[first]\nby = "Ann"\nlink = "x"\nversions = ["~1.4"]\n'
+
+
 class Decisions(UsageTest):
     """Shares the helpers of the usage tests, not their tests."""
 
@@ -289,12 +292,132 @@ class Decisions(UsageTest):
         self.decide()
         self.says(depbook.OK, 'by = "Ann"', "approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
         self.assertNotIn("Ann", self.run_command("approve", "npm:a")[1])  # another yes
-        self.run_command("config", "approvers=npm:Ann")
+        self.run_command("config", "approvers=npm:Ann", "approvers_decide=all")
         self.says(depbook.UNSURE, "only Ann approves npm: packages", "approve", "npm:a", "--by", "Bob", "--link", "x")
         self.says(depbook.NO, "only Ann approves npm: packages", "lint")
         self.run_command("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
         self.assertNotIn("Ann", self.run_command("lint")[1])
-        self.assertNotIn("Ann", self.run_command("set", "npm:a", "versions=~2.0")[1])
+        self.assertNotIn('\nby = "Ann"', self.run_command("set", "npm:a", "versions=~2.0")[1])
+
+    def test_an_update_of_what_the_approver_approved(self):
+        self.decide()
+        self.run_command("config", "approvers=npm:Ann", "approvers_decide=new")
+        by_bob = ("approve", "npm:a", "--by", "Bob")
+        self.says(depbook.UNSURE, "only Ann approves new npm: packages", *by_bob)
+        self.run_command("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
+        self.run_command("set", "npm:a", "versions=~2.0")
+        code, output = self.run_command("approve", "npm:a")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("say with --by who approves the update of what Ann approved", output)
+        self.assertNotIn("--link", output)
+        self.says(depbook.OK, 'by = "Bob"', *by_bob)
+        self.assertNotIn("Ann", self.run_command("lint")[1])
+        self.run_command("set", "npm:a", "versions=~3.0")
+        self.says(depbook.OK, '"link" = "https://x/1"', *by_bob)  # Ann's yes outlives any number of updates
+        self.run_command("config", "approvers_decide=all")
+        self.says(depbook.NO, "only Ann approves npm: packages", "lint")
+
+    def test_a_first_yes_that_cannot_be_read(self):
+        self.run_command("config", "approvers=npm:Ann", "approvers_decide=new")
+        for first in (
+            'first = "Ann"',
+            'first = ["Ann"]',
+            "[first]\nby = 1",
+            FIRST.replace('["~1.4"]', "[1]"),
+            FIRST + "folders = [3]",
+            '[first]\nby = "Ann"',
+        ):
+            self.decide(DECISION.replace("+++\nSecret", f"{first}\n+++\nSecret"))
+            self.says(depbook.NO, "first", "lint")
+            self.says(depbook.UNSURE, "only Ann approves new npm: packages", "approve", "npm:a", "--by", "Bob")
+
+    def test_what_the_approver_decides_again(self):
+        self.decide()
+        self.run_command("config", "approvers=npm:Ann", "approvers_decide=new")
+        by_ann = ("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
+        by_bob = ("approve", "npm:a", "--by", "Bob", "--link", "https://x/2")
+        self.run_command(*by_ann)
+        self.run_command("set", "npm:a", "covers=npm:@a/*")
+        self.says(depbook.UNSURE, "only Ann approves new npm: packages", *by_bob)
+        self.run_command(*by_ann)
+        self.assertEqual(self.run_command(*by_bob)[0], depbook.OK)
+        self.run_command("reject", "npm:a", "hijacked")
+        self.says(depbook.UNSURE, "only Ann approves new npm: packages", *by_bob)
+        self.run_command(*by_ann)
+        self.run_command("config", "approvers=npm:Cid")
+        self.says(depbook.UNSURE, "only Cid approves new npm: packages", *by_bob)
+
+    def test_what_each_level_asks(self):
+        by_ann = ("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
+        for level, first, minor, major in [
+            ("none", depbook.OK, depbook.OK, depbook.OK),
+            ("new", depbook.UNSURE, depbook.OK, depbook.OK),
+            ("major", depbook.UNSURE, depbook.OK, depbook.UNSURE),
+            ("all", depbook.UNSURE, depbook.UNSURE, depbook.UNSURE),
+        ]:
+            with self.subTest(level):
+                self.decide()
+                self.run_command("config", "approvers=npm:Ann", f"approvers_decide={level}")
+                by_bob = ("approve", "npm:a", "--by", "Bob", "--versions")
+                self.assertEqual(self.run_command(*by_bob, "~1.4")[0], first)
+                self.run_command(*by_ann, "--versions", "~1.4")
+                self.assertEqual(self.run_command(*by_bob, "~1.5")[0], minor)
+                self.assertEqual(self.run_command(*by_bob, "~2.0")[0], major)
+
+    def test_the_level(self):
+        self.assertEqual(depbook.CONFIG["approvers_decide"], "new")
+        self.says(depbook.UNSURE, "takes one of none, new, major, all", "config", "approvers_decide=some")
+
+    def test_major_versions(self):
+        for spec, expected in [
+            ("~1.4", (1, 1)),
+            ("^0.4", (0, 0)),
+            ("1.4.1", (1, 1)),
+            ("[1.0,3.0)", (1, 2)),
+            ("[1.0,3.0]", (1, 3)),
+            (">=1.5,<3", (1, 2)),
+            (">=1.5,<3.1", (1, 3)),
+            (">=1.5", None),
+            ("<3", None),
+            ("0" * 39 + "a", None),
+        ]:
+            self.assertEqual(depbook.majors(spec), expected, spec)
+        self.assertTrue(depbook.is_known_major("~1.5", ["^1.4"]))
+        self.assertFalse(depbook.is_known_major(">=1.5", ["^1.4"]))
+        self.assertTrue(depbook.is_known_major(">=1.5", [">=1.5"]))
+
+    def test_more_folders_go_back_to_the_approver(self):
+        for name in ("docs", "app"):
+            (self.project.parent / name).mkdir()
+        self.decide()
+        self.run_command("config", "approvers=npm:Ann")
+        by_ann = ("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
+        by_bob = ("approve", "npm:a", "--by", "Bob")
+        self.run_command(*by_ann, "--versions", "~1.4")
+        self.run_command("limit", "npm:a", "~1.4", "docs")  # narrower than her yes
+        self.assertIn('status = "approved"', self.run_command("limit", "npm:a", "~1.4", "docs")[1])
+        self.assertIn('status = "proposed"', self.run_command("limit", "npm:a", "~1.4", "app")[1])
+        self.assertEqual(self.run_command(*by_bob)[0], depbook.OK)
+        self.run_command(*by_ann)
+        self.assertIn('status = "proposed"', self.run_command("limit", "npm:a", "~1.4", "app", "docs")[1])
+        self.says(depbook.UNSURE, "only Ann approves npm: packages for more folders", *by_bob)
+        self.run_command("limit", "npm:a", "~1.4", "--drop")
+        self.says(depbook.UNSURE, "for more folders", *by_bob)
+        self.run_command("set", "npm:a", "versions=~1.5")
+        self.says(depbook.UNSURE, "for more folders", *by_bob)
+        self.run_command("limit", "npm:a", "~1.5", "app")
+        self.assertEqual(self.run_command(*by_bob)[0], depbook.OK)
+
+    def test_a_yes_from_before_the_levels(self):
+        self.decide()
+        self.run_command("config", "approvers=npm:Ann")
+        self.run_command("approve", "npm:a", "--by", "Ann", "--link", "https://x/1")
+        path = self.project / "decisions/npm/a.md"
+        header, _, body = path.read_text("utf-8").partition("[first]")
+        path.write_text(f"{header}+++{body.partition('+++')[2]}", "utf-8")
+        self.assertNotIn("first", path.read_text("utf-8"))
+        self.run_command("set", "npm:a", "versions=~2.0")
+        self.assertEqual(self.run_command("approve", "npm:a", "--by", "Bob")[0], depbook.OK)
 
     def test_where_it_came_from(self):
         self.decide()

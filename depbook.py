@@ -43,7 +43,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.5.1"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.6.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -75,12 +75,14 @@ CONFIG = {
     "pin_actions": True,  # whether audit wants GitHub Actions pinned by commit
     "pin_images": True,  # whether audit wants Docker images pinned by digest
     "approvers": {},  # an ecosystem -> who alone may approve there, in writing
+    "approvers_decide": "new",  # what the approver is asked about, one of LEVELS
     "require_origin": False,  # whether lint wants to know who brought in each approved package
     "private": [],  # packages of our own, as patterns: their names are never sent to a registry or an advisory source
     "min_severity": "",  # advisories below it are shown and don't count; empty counts all
     "warn_only": [],  # PROBLEMS that advisories and stale only warn about, instead of failing
 }
 SEVERITIES = ("low", "medium", "high", "critical")
+LEVELS = ("none", "new", "major", "all")  # nothing, new packages, also new major versions, every version
 # What advisories and stale can end with: the exit code, and what it means
 PROBLEMS = {
     "affected": (NO, "a version in use has an advisory"),
@@ -107,6 +109,7 @@ DECISION_HEADER = DECISION_FIELDS | {
     "date": datetime.date.min,
     "by": "",  # who said yes, and where it is written
     "link": "",
+    "first": {},  # the approver's last yes, and to what: it outlives the yes of others to an update
     "accepted": {},
     "remind": {},
     "early": {},
@@ -297,6 +300,8 @@ def load_config(project: Path | None) -> Table:
             raise DepbookError(f"warn_only takes {', '.join(PROBLEMS)}, not {problem}")
     if own.get("min_severity") and own["min_severity"] not in SEVERITIES:
         raise DepbookError(f"min_severity takes one of {', '.join(SEVERITIES)}, not {own['min_severity']}")
+    if own.get("approvers_decide", "new") not in LEVELS:
+        raise DepbookError(f"approvers_decide takes one of {', '.join(LEVELS)}, not {own['approvers_decide']}")
     for problem in filter(None, map(pattern_problem, own.get("private", []))):  # it would match nothing, and send names
         raise DepbookError(f"The setting private: {problem}")
     return CONFIG | own | {"osv_ecosystems": CONFIG["osv_ecosystems"] | own.get("osv_ecosystems", {})}
@@ -3045,6 +3050,8 @@ def lint_decision(decision: Table) -> list[str]:
     for file, terms in decision.get("pinned", {}).items():
         if not isinstance(terms, dict) or len(terms) != 1 or not (terms.get("sha256") or terms.get("text")):
             problems.append(f"pinned {file}: needs a sha256 or a text")
+    if decision.get("first") and isinstance(decision["first"], dict) and first_problem(decision["first"]):
+        problems.append(f"first: {first_problem(decision['first'])}")
     for name in ("added", "updated"):
         problems += [f"{name}: {each} is unknown" for each in decision.get(name, {}) if each not in ORIGIN_FIELDS]
     return problems
@@ -3067,11 +3074,102 @@ def is_readable(spec: typing.Any) -> bool:
     return all(number(version) or build_tag(version) for _, version in bounds(spec) or [("", "unreadable")])
 
 
+FIRST_FIELDS = {"by": "", "link": "", "date": datetime.date.min, "versions": [], "covers": [], "folders": []}
+
+
 def approver_problem(key: str, decision: Table, config: Table) -> str:
-    wanted = config["approvers"].get(key.split("/")[0])
-    if not wanted or (decision.get("by") == wanted and decision.get("link")):
+    ecosystem, level = key.split("/")[0], config["approvers_decide"]
+    wanted = config["approvers"].get(ecosystem)
+    if not wanted or level == "none" or is_yes_of(wanted, decision):
         return ""
-    return f"only {wanted} approves {key.split('/')[0]}: packages, with a link to where that is written"
+    question = f"{ecosystem}: packages" if level == "all" else new_question(wanted, decision, ecosystem, level)
+    if question:
+        return f"only {wanted} approves {question}, with a --link to where that is written"
+    return "" if decision.get("by") else f"say with --by who approves the update of what {wanted} approved"
+
+
+def is_yes_of(approver: str, said: typing.Any) -> bool:
+    return isinstance(said, dict) and said.get("by") == approver and bool(said.get("link"))
+
+
+def new_question(approver: str, decision: Table, ecosystem: str, level: str) -> str:
+    """What the approver hasn't said yes to; empty for an update."""
+    first = decision.get("first") or {}
+    if not is_yes_of(approver, first) or first_problem(first) or first.get("covers", []) != decision.get("covers", []):
+        return f"new {ecosystem}: packages"
+    if is_wider(decision, first):
+        return f"{ecosystem}: packages for more folders"
+    if level == "major" and not all(is_known_major(spec, first["versions"]) for spec in decision.get("versions", [])):
+        return f"new major versions of {ecosystem}: packages"
+    return ""
+
+
+def first_problem(first: Table) -> str:
+    wrong = [name for name, value in first.items() if type(value) is not type(FIRST_FIELDS.get(name))]
+    lists = [value for value in first.values() if isinstance(value, list)]
+    if not all(isinstance(each, str) for value in lists for each in value):
+        wrong.append("a list")
+    problems = [f"{name} is unknown or of the wrong type" for name in wrong]
+    return "; ".join(problems + [f"{name} is missing" for name in ("by", "link", "versions") if not first.get(name)])
+
+
+def is_wider(decision: Table, first: Table) -> bool:
+    """Whether it is approved for places the first yes wasn't for."""
+    known = first.get("folders")
+    if not known:
+        return False  # that yes was for everywhere
+    places = folders(decision)
+    return not places or not all(is_in(place, known) for place in places)
+
+
+def folders(decision: Table) -> list[str]:
+    """Where a decision holds; empty for everywhere."""
+    only = decision.get("only", {})
+    limits = [only.get(spec) if isinstance(only, dict) else None for spec in decision.get("versions", [])]
+    if not all(map(is_list_of_places, limits)):
+        return []
+    return sorted({place for places in limits for place in places or []})
+
+
+def is_known_major(spec: str, approved: list[str]) -> bool:
+    """Whether a range stays within the major versions of one approved before. False when we can't tell."""
+    if spec in approved:
+        return True
+    ours = majors(spec)
+    theirs = [each for each in map(majors, approved) if each]
+    return bool(ours) and any(low <= ours[0] and ours[1] <= high for low, high in theirs)
+
+
+def majors(spec: str) -> tuple[int, int] | None:
+    """'>=1.5 <3' -> (1, 2), the first and the last major version of a range. None when it is open or can't be read."""
+    lows, highs = [], []
+    for operator, bound in bounds(spec) or []:
+        parts = number(bound)
+        if not parts:
+            return None
+        major = (*parts[0], 0)[0]
+        if operator in (">", ">=", "=", "=="):
+            lows.append(major)
+        if operator in ("<", "<=", "=", "=="):
+            is_before = operator == "<" and len(parts[0]) < 2 and not parts[1]  # < 3.0 has nothing of 3
+            highs.append(major - is_before)
+    return (max(lows), min(highs)) if lows and highs else None
+
+
+def note_first_yes(decision: Table) -> None:
+    said = decision | {"folders": folders(decision)}
+    decision["first"] = {name: said[name] for name in FIRST_FIELDS if said.get(name)}
+
+
+def keep_first_yes(key: str, decision: Table, config: Table) -> None:
+    """Notes the approver's yes of an older depbook before a change forgets it."""
+    wanted = config["approvers"].get(key.split("/")[0])
+    if not wanted or decision.get("status") != "approved" or not is_yes_of(wanted, decision):
+        return
+    first = decision.get("first")
+    # The same yes was noted already, and what it was for may have been narrowed since
+    if not isinstance(first, dict) or any(first.get(name) != decision.get(name) for name in ("by", "link", "date")):
+        note_first_yes(decision)
 
 
 def lint_approved(project: Path, key: str, config: Table) -> list[str]:
@@ -3232,6 +3330,8 @@ def change_decision(package: str, change: Callable[[Table], object], text: str =
             raise DepbookError(f"{owner} covers {key}. Change that, or start a decision of its own with add")
         raise DepbookError(f"This project has no decision on {key}. Start one with add")
     decision, body = split_entry(path)
+    config = load_config(find_project())
+    keep_first_yes(key, decision, config)
     change(decision)
     write_entry(path, decision, f"{body.rstrip()}\n\n{text}\n" if text else body)
     print(f"{key}\n{dump_toml(decision)}", end="")
@@ -3241,14 +3341,18 @@ def change_decision(package: str, change: Callable[[Table], object], text: str =
 def approve(options: argparse.Namespace) -> int:
     said = {name: value for name, value in (("by", options.by), ("link", options.link)) if value}
     versions = {"versions": options.versions} if options.versions else {}
-    problem = approver_problem(parse_package(options.package)[0], said, load_config(find_project()))
-    if problem:
-        raise DepbookError(f"Not approved: {problem}. Add --by and --link")
+    key, _ = parse_package(options.package)
+    config = load_config(find_project())
 
     def change(decision: Table) -> None:
         forget_yes(decision)
         decision.update(versions, status="approved", date=today(), **said)
         forget_limits(decision)
+        problem = approver_problem(key, decision, config)
+        if problem:
+            raise DepbookError(f"Not approved: {problem}")
+        if is_yes_of(config["approvers"].get(key.split("/")[0], ""), decision):
+            note_first_yes(decision)
 
     return change_decision(options.package, change, options.why)
 
@@ -3284,6 +3388,8 @@ def limit(options: argparse.Namespace) -> int:
             raise DepbookError(f"Its versions are {' or '.join(decision['versions'])}. Give one of them, as written")
         if not places:
             raise DepbookError("Only where? Give folders or files")
+        if options.versions in table and not all(is_in(place, table[options.versions]) for place in places):
+            ask_again(decision)  # nobody said yes to the other places
         table[options.versions] = places
 
     return change_decision(options.package, change)
@@ -3324,9 +3430,14 @@ def origin(options: argparse.Namespace) -> int:
 
 
 def reject(options: argparse.Namespace) -> int:
+    def change(decision: Table) -> None:
+        forget_yes(decision)
+        decision.pop("first", None)  # after a no, the approver decides again
+        decision.update(status="rejected", date=today())
+
     return change_decision(
         options.package,
-        lambda decision: (forget_yes(decision), decision.update(status="rejected", date=today())),
+        change,
         f"**Rejected {today()}:** {options.why}",
     )
 
