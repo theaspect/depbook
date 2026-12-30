@@ -2,13 +2,21 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D046 — When a clear range and the fixes disagree, depbook doesn't choose (2026-12-30)
+
+`7.23.0 < 7.28.0; < 8.2.0`, fixed in `7.28.0; 8.2.0`, holds for 7.30.5, which is newer than the fix for its major version. That stays
+"can't tell" (D044), and the skill says how to settle it: with GitHub's reviewed copy, then an `accept`.
+*Why:* here the project forgot `>= 8.0.0`, but `< 3.0.0`, fixed in `2.5.1; 3.0.0`, may also mean that 2.9 never got the fix.
+Rejected: "affected", since the range says so, which was a false alarm here; "not affected", since the fix says so, which hides
+a hole in the other case.
+
 ## D045 — A version before `<` is where the range starts (2026-12-30)
 
 `7.0.0 < 7.28.0` in an advisory means from 7.0.0 up to 7.28.0. When the first isn't below the second it stays "can't tell".
 *Why:* undici, Next.js and SvelteKit write it so, and 7.30.5 of undici got 13 needless "can't tell". On the feeds of 43 projects no answer
 went from affected to clean. Rejected: reading it only for versions of one line, `10 <10.2.1`, as before.
 
-## D044 — What a review of 0.4 and 0.5 changed (2026-12-31)
+## D044 — What a review of 0.4 and 0.5 changed (2026-12-30)
 
 A comparison with 1856 real advisories showed versions called clean that were not:
 - **A range has one bound in each direction.** `< 1.2.4, < 2.0.5` is two ranges, and `= 1.5` always one of its own. Read as one, they hold for no version.

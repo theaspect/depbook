@@ -254,6 +254,10 @@ How to read the answer:
   version somebody tried. Read the advisory: the range is often wrong. A range
   without an end ends at its fix. For a `github:` package whose fix is a commit, GitHub is asked whether our version has
   it in its history. "Is not in the history" doesn't mean affected: the fix may be there as another commit. Look.
+- **The same, when a clear range and the fixes contradict each other.** undici wrote `7.23.0 < 7.28.0; < 8.2.0`, fixed in
+  `7.28.0; 8.2.0`: by the range 7.30.5 is affected, by the fix for 7 it isn't. depbook doesn't choose: "affected" may be a false
+  alarm, and "fine" may hide a hole. Compare it with GitHub's reviewed copy, `https://github.com/advisories/GHSA-...`: there
+  the second range was `>= 8.0.0, < 8.2.0`, so the project had left out its start. Then propose an `accept` with that as its reason.
 - **"No answer", "publishes no advisories there" and "name other packages" aren't clean.** For the last, ask about the
   modules we use (`io.netty:netty-handler`, not `netty-bom`).
 - **"No registry has ..." isn't clean:** OSV says "none" about a misspelled name too. A package from a private registry
