@@ -3,6 +3,31 @@
 What a user of depbook notices, newest on top. The reasons are in the
 [decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
 
+## 0.9.0
+
+**Look at this before you update:** `advisories --used` now asks about copied files too, and whatever else a decision pins. It said
+nothing about them, and exited with 0. So a run may turn red:
+- 1 for an advisory on a copy;
+- 2 when nothing says which version a file has: `pin ... --version`;
+- 2 for a pinned `generic:` or `docker:` package that no source knows: `set ... package=npm:...` when npm has it, else `config warn_only=no-source`.
+
+A copy of depbook before 0.9.0 refuses pins with a version in `lint`, so update it everywhere the project uses it.
+
+**New:**
+- `compare` says whether a copied file is the published one, of which version, or what differs. `pin --compare` notes the result.
+- `apply` proposes all packages of a file, or none, and prints a table to say yes to.
+- `newest` names the newest version that is old enough and has no open advisory.
+- `advisories --used <entry>` asks about an entry and all it covers. Every run says how many advisories are answered and how many are open.
+- Each advisory shows when it was published, and a fix that is still too new the day it can be taken.
+- `list --accepted` lists what was accepted, with the last day it holds. In JSON, another tool's list can be made from it.
+- `origin --from-git` says who added a file or last changed it, through renames and copies.
+- `audit` mentions scripts and styles that look copied, and files with the same content or address as a pinned one.
+- `propose --in` proposes a version for some folders only. `show` counts what was accepted.
+
+**Fixed:**
+- `advisories npm:x@1.2` counted what was accepted only in a folder, even when the package is a copied file in that folder.
+- `set covers=a,b` takes a list.
+
 ## 0.8.0
 
 **Look at this before you update:**

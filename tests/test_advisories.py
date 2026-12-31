@@ -405,7 +405,7 @@ class Whole(ProjectTest):
         self.cache("g", "x", "1.0", "<project><url>https://github.com/o/b</url></project>")
         self.sources["o/b/security-advisories"] = [feed_advisory("GHSA-1", "< 1.6", name="g:x")]
         self.says(depbook.NO, "maven/g/x@1.0: 1", "--gradle-cache")
-        self.assertNotIn("maven2", self.names_asked())  # its POM was there already
+        self.assertNotIn("x-1.0.pom", self.names_asked())  # its POM was there already
 
     def test_gradles_cache_knows_versions_the_files_leave_out(self):
         self.cache("g", "x", "1.0")

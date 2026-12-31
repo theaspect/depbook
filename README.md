@@ -59,7 +59,8 @@ fail somebody's unrelated change. On GitHub, copy the
 It does both, and keeps the answers between runs with one action, GitHub's own `actions/cache`. depbook
 [checks itself](https://github.com/theaspect/depbook/actions/workflows/dependencies.yml) with the same one.
 
-They read npm, Python, Gradle, GitHub Actions and Dockerfiles, and find copied files and scripts loaded from other sites.
+They read npm, Python, Gradle, GitHub Actions and Dockerfiles, and find copied files and scripts loaded from other sites. A copied file that a
+decision pins is asked about too, and `depbook compare npm:lodash web/lodash.js` says whether it is the published one, and of which version.
 
 ### Gradle runs code
 

@@ -2,6 +2,52 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D063 — git says who and when, a person says why (2027-01-01)
+
+`origin --from-git` prints the commits that added, moved, copied and changed a file, and a command to complete. It writes nothing.
+*Why:* origins written by hand named later commits that only moved the file. Rejected: writing it, since the reason isn't in git, and a clone
+with few commits names the wrong person.
+
+## D062 — `newest` looks for a version, and approves none (2027-01-01)
+
+From the highest version down, it takes the first that is old enough and has no advisory that counts. It leaves out pre-releases, withdrawn
+versions and those above npm's `latest`, and keeps to a variant such as `-android`. When a source doesn't answer it stops.
+*Why:* finding it took a `check` for each version. Rejected: going on to an older version when a source fails, which would name a worse one
+without saying so.
+
+## D061 — The end of an acceptance is told as its last day (2027-01-01)
+
+`list --accepted` gives `until`, from when it counts again, and `last_day`, the day before.
+*Why:* other tools hold an exception on its end date as well, so the same date would mean another day. Rejected: writing the list of one such
+tool, since npm's own `audit` has none and each gate has its own form.
+
+## D060 — `apply` is all or nothing, and approves nothing (2027-01-01)
+
+It checks every package before it writes, starts new entries only, and restores the files when a write fails.
+*Why:* scripts that ran many commands left half-made entries. Rejected: changing existing entries with it, since a mistake in the file could take
+back an approval; approving in the same file, since the yes comes after somebody has read the table.
+
+## D059 — What only a person can tell is mentioned (2027-01-01)
+
+`audit` names files that look copied and files with a content or an address pinned elsewhere, with exit 0. Copies with `.min` in the name still
+fail, as before. *Why:* a list by names missed 14 copies in a large project. Rejected: failing for them, since a project's own files have such first
+lines too.
+
+## D058 — A copy is compared in memory (2027-01-01)
+
+`compare` fetches the archive from the registry, checks its checksum, and reads it without writing or running anything. More than 300 MB
+unpacked is refused. The same but for line ends, spaces at the ends of lines, a byte order mark and the source map comment counts as the same.
+Without a version it tries at most 40, starting at the one the file names.
+*Why:* the version in a file's first lines was wrong in two of the copies that were looked at. Rejected: ignoring all white space, since inside a
+string or in Python it means something; a service that lists the hashes of npm's files, since it would be one more to trust.
+
+## D057 — What is pinned is in use (2027-01-01)
+
+`advisories --used` asks about the version of each pinned file. It is the pin's own, the one in its text, or the decision's only exact version, else
+"can't tell". A package without any source is "can't tell" too, by the user's choice, and `warn_only=no-source` makes it a warning.
+*Why:* a copied library with known holes got "0 versions in use" and exit 0. Rejected: naming the unknown ones with exit 0, which is clean by
+accident; asking about every entry of the book, since most of it isn't in use as a file.
+
 ## D056 — What is still open has one of two marks (2026-12-30)
 
 `TODO` or `FIXME`, in capitals. `lint` finds them anywhere in an approved entry, and the skill tells the agent to use no other words.

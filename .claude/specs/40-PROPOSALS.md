@@ -5,6 +5,48 @@ have been turned down for a reason that still holds. Write each new one down, in
 
 **Built** means as asked. **Changed** and **declined** say why. What was built has its reasons in [20-DECISIONS](20-DECISIONS.md).
 
+## After 0.8.0: recording a large project's packages, and two reviews of it (2027-01-01)
+
+| Asked for | Why | Outcome |
+| --- | --- | --- |
+| `advisories --used` includes copied files | A daily check said "nothing" while a copied script had a new advisory | **Built** (D057) |
+| Is a copy the published one? | It took five scripts, and two files named the wrong version | **Built**: `compare`, `pin --compare` (D058) |
+| Many decisions in one file, all or nothing | Four to seven commands for each package, and half-made entries | **Built**: `apply`, for new entries (D060) |
+| Unanswered advisories in what an entry covers | Two stood open beside a text that said all were answered | **Changed**, see below |
+| `lint`: the text disagrees with the header | The same | **Changed**: `show` counts what was accepted. See below |
+| Copied files without `.min` in the name | 14 were found by hand | **Built**, as a mention (D059) |
+| The same address or content in several places | An address was pinned in two files and used in four | **Built**, as a mention (D059) |
+| Facts that tell how one project uses a package | 22 had such words | **Declined**, see below |
+| Who added a file, by git | Four origins written by hand were wrong | **Built**: `origin --from-git` (D063) |
+| When an advisory was published | A daily report needs it | **Built** |
+| The newest version that may be taken | It took a `check` for each | **Built**: `newest` (D062) |
+| Accepted advisories in the form of another tool | A gate in CI has a list of its own | **Changed**: `list --accepted`, for any tool (D061) |
+| The day a fix can be taken, as the `until` | It was worked out by hand | **Built** |
+| `covers=a,b` | It gave an unclear error | **Built** |
+| `limit` after `propose` and `approve` without a second yes | A version was approved everywhere for a moment | **Changed**: `propose --in`. A second yes is needed only for more folders than before, on purpose (D047) |
+| The hash of a symbolic link itself | git stores the link | **Changed**: `pin` says that it follows the link. A hash of the link wouldn't notice another content |
+
+### Changed: unanswered advisories in what an entry covers
+
+*Asked for:* `advisories <entry>` asks about the entry and all it covers.
+*Changed, since* `covers` is a pattern: only what the project uses says which packages and versions it stands for, and for Gradle that means
+running it. So it is `advisories --used <entry>`, by the same rules as `--used`, and the plain command points to it. Every run ends with how
+many advisories are answered and how many are open.
+
+### Changed: the text disagrees with the header
+
+*Asked for:* `lint` warns about an approved version that the text doesn't name, and about "no approval" in the text of an approved entry.
+- Built: `show` counts the accepted ones and those that ended, so nobody writes the number by hand.
+- Not built: reading the text. Most texts name no version, and "needs no approval from X" is an ordinary sentence. It would be wrong as often
+  as right, like the words of D056.
+
+### Declined: `lint` finds how a project uses a package, in the facts
+
+*Asked for:* a warning on "a copied file", "in the decision" or an account's id. Or `facts` writes the advisories by itself.
+*Why:* other projects take the facts.
+*Declined, since* it is the list of words that was declined after 0.7.0, for the same reason: `private_words` is there for a project's own list. And
+advisories written into the facts would be old the next day, while `advisories` asks for them.
+
 ## After 0.7.0: a review of a large project's records (2026-12-30)
 
 | Asked for | Why | Outcome |

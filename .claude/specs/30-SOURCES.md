@@ -54,6 +54,11 @@ How the services depbook asks behave. Read it before changing a request, and add
 - A Maven repository's `maven-metadata.xml` lists all versions, oldest first, but no dates. Those are the POMs' `Last-Modified`.
 - A release of `actions/checkout` is found as `v7.0.1` only: `/releases/tags/7.0.1` answers 404.
 
+**For `compare` and `newest`** (2027-01-01, tried on lodash, jquery, undici, ruff, guava, a webjar and actions/checkout)
+- npm's `dist.integrity` is `sha512-` and the hash in base64. A GitHub tarball is packed for each question, so there is no checksum to compare.
+- guava releases each version as `-jre` and `-android`, so a suffix alone doesn't make a pre-release.
+- 40 archives of lodash took 80 s, 8 at a time. Saying which lines differ in each of them took minutes, so only a named version gets that.
+
 **Gradle:** see [10-ARCHITECTURE](10-ARCHITECTURE.md), under `GRADLE_SCRIPT`.
 
 ## The code relies on it, not checked again for this file

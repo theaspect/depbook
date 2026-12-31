@@ -23,9 +23,11 @@ leave the book.
 4. **Versions:** ranges in Maven's, npm's and pip's notation. Every comparison answers yes, no or can't tell.
    Tags that count builds (`b7824`) compare with tags of the same letters only.
 5. **Advisories:** OSV and GitHub feeds, each answer kept apart, and the search for a package's repository.
-6. **The release:** its age and the warnings.
-7. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find.
-8. **Commands**, then the command line.
+6. **The release:** its age and the warnings, then the list of versions and `newest`.
+7. **Copies:** archives read in memory, for `compare`.
+8. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find. `pinned_releases` adds what the
+   decisions pin.
+9. **Commands**, with `apply` after those on facts, then the command line.
 
 ## How `audit` finds the versions
 

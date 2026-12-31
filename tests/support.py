@@ -73,6 +73,7 @@ class ProjectTest(unittest.TestCase):
         self.addCleanup(depbook.feed.cache_clear)
         self.addCleanup(depbook.commit_of.cache_clear)
         self.addCleanup(depbook.pom_text.cache_clear)
+        self.addCleanup(depbook.released_on.cache_clear)
         for patch in (
             mock.patch.object(depbook, "fetch", self.fetch),
             mock.patch.dict(
@@ -89,7 +90,7 @@ class ProjectTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def fetch(self, url, body=None, head=False, text=False, etag=""):
+    def fetch(self, url, body=None, head=False, text=False, etag="", raw=False):
         self.asked.append((url, body))
         if url.endswith("/repos/o/a"):
             return self.repository, {}
