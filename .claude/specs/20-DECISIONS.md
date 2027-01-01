@@ -2,6 +2,14 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D064 — `stats` is offline, and never judges (2027-01-01)
+
+It counts from the files, exits with 0, and says "unknown" where no lock file tells what comes along. `advisories --used` over the whole
+project keeps its totals in the machine's cache, and `stats` shows them with their day, also for what only Gradle knows.
+*Why:* the state was spread over four commands, two of them slow. Rejected: an option to ask Gradle or the sources, since `audit` and
+`advisories` do that; keeping the totals in `.depbook/`, since each run would change a committed file. D034 declined to remember the last run
+because a verdict would then depend on the machine: here none does.
+
 ## D063 — git says who and when, a person says why (2027-01-01)
 
 `origin --from-git` prints the commits that added, moved, copied and changed a file, and a command to complete. It writes nothing.

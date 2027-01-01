@@ -8,7 +8,7 @@
 | `.depbook/decisions/<ecosystem>/<package>.md` | Decisions | Never |
 | `.depbook/config.toml` | Settings that differ from `CONFIG` | No |
 | `.depbook/sync.json` | A digest of each entry at its last sync, to tell which side changed since | No |
-| `%LOCALAPPDATA%/depbook` or `~/.cache/depbook` | What feeds and registries answered, public data that can be deleted | Not in any repository |
+| `%LOCALAPPDATA%/depbook` or `~/.cache/depbook` | What feeds and registries answered, public data, and the totals of each project's last `advisories --used`. Can be deleted | Not in any repository |
 | `~/.depbook` | A file: the projects to read. Or a folder: the same, plus facts shared by a group | Not in any repository |
 
 An entry is a TOML header between two `+++` lines, then free text. Commands change the header, people the text. A key is
@@ -27,7 +27,8 @@ leave the book.
 7. **Copies:** archives read in memory, for `compare`.
 8. **What the project uses:** `READERS` maps file names to readers, and `Usage` collects what they find. `pinned_releases` adds what the
    decisions pin.
-9. **Commands**, with `apply` after those on facts, then the command line.
+9. **Statistics:** `survey` counts one project from its files and the kept totals.
+10. **Commands**, with `apply` after those on facts, then the command line.
 
 ## How `audit` finds the versions
 

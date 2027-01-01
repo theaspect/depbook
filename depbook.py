@@ -14,6 +14,7 @@ Python 3.11+, standard library only. SKILL.md says how to use it.
 
 import argparse
 import base64
+import collections
 import concurrent.futures
 import contextlib
 import datetime
@@ -51,7 +52,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.9.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.10.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -3618,11 +3619,13 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
     for note in unread(usage):
         problems.add("unread")
         print(harmless_text(f"UNSURE {note}"))
+    if options.used and not (places or named or options.file or cached or options.since):
+        keep_totals(project, usage, copied, options.result, problems)
     return conclude(problems, config, options.result)
 
 
-def without_lock(usage: Usage, ecosystems: set[str]) -> list[str]:
-    """What nobody could look up, since no lock file at a folder or above says what its packages bring along."""
+def unlocked(usage: Usage, ecosystems: Collection[str]) -> dict[str, list[str]]:
+    """{ecosystem: folders} where no lock file at the folder or above says what its packages bring along."""
     folders = {(each.key.split("/")[0], (usage.root / each.source).parent) for each in usage.declared}
     open_ends = {}
     for ecosystem, folder in sorted(folders):
@@ -3630,9 +3633,14 @@ def without_lock(usage: Usage, ecosystems: set[str]) -> list[str]:
             name == ecosystem and folder.is_relative_to(where) for name, where, _ in usage.locks
         ):
             open_ends.setdefault(ecosystem, []).append("the root" if folder == usage.root else usage.name(folder))
+    return open_ends
+
+
+def without_lock(usage: Usage, ecosystems: set[str]) -> list[str]:
+    """What nobody could look up."""
     return [
         f"{ecosystem}: no lock file for {', '.join(names)}, so what its packages bring along wasn't checked"
-        for ecosystem, names in open_ends.items()
+        for ecosystem, names in unlocked(usage, ecosystems).items()
     ]
 
 
@@ -3748,6 +3756,204 @@ def osv_listed(url: str, releases: list[Keyed], config: Table) -> set[Keyed]:
             raise ValueError(f"{len(results)} answers to {len(part)} questions")
         listed |= {release for release, answer in zip(part, results, strict=True) if answer}
     return listed
+
+
+# --- The state of the whole project in numbers, from files only
+
+
+WITH_LOCKS = ("npm", "pypi", "maven")  # where a lock file or Gradle says what comes along
+
+
+def count_in_use(usage: Usage) -> dict[str, Table]:
+    """{ecosystem: its packages}. transitive is None when nothing says what comes along, never 0."""
+    direct = {each.key for each in usage.declared}
+    transitive = set().union(*(versions for _, _, versions in usage.locks)) - direct
+    open_ends = unlocked(usage, WITH_LOCKS)
+    counts = {}
+    for ecosystem in sorted({key.split("/")[0] for key in direct | transitive}):
+        start = f"{ecosystem}/"
+        brought = sum(key.startswith(start) for key in transitive)
+        complete = ecosystem in WITH_LOCKS and ecosystem not in open_ends
+        counts[ecosystem] = {
+            "direct": sum(key.startswith(start) for key in direct),
+            "transitive": brought if brought or complete else None,
+            "complete": complete,
+            "as_of": None,
+        }
+    return counts
+
+
+def last_run(project: Path) -> str:
+    """The name under which this machine keeps the totals of the last advisories --used."""
+    return f"advisories --used {project.resolve()}"
+
+
+def keep_totals(project: Path, usage: Usage, copied: Collection[Keyed], result: Table, problems: set[str]) -> None:
+    direct = {written(key) for key in {each.key for each in usage.declared} | {key for key, _ in copied}}
+    counting = [
+        (package["package"] in direct, advisory["id"])
+        for package in result["packages"]
+        for advisory in package["advisories"]
+        if advisory["counts"]
+    ]
+    open_directly = len({name for is_direct, name in counting if is_direct})
+    tally = result["tally"] | {"open_direct": open_directly, "open_transitive": result["tally"]["open"] - open_directly}
+    gaps = sorted(problems & {"no-answer", "no-source", "unread"})
+    totals = {"asked": today().isoformat(), "advisories": tally, "gaps": gaps, "in_use": count_in_use(usage)}
+    remember(last_run(project), totals)
+
+
+def survey(project: Path) -> Table:
+    """What the files of one project say, and the totals kept from its last advisories --used."""
+    config, decisions = load_config(project), load_decisions(project)
+    usage, kept = read_usage(project, config), recall(last_run(project))
+    in_use = count_in_use(usage)
+    for ecosystem, before in kept.get("in_use", {}).items():
+        if before["complete"] and not in_use.get(ecosystem, before)["complete"]:  # Gradle was asked then
+            in_use[ecosystem] |= {"transitive": before["transitive"], "complete": True, "as_of": kept["asked"]}
+    verdicts: dict[str, set[int | None]] = {}
+    for each in usage.declared:
+        verdicts.setdefault(each.key, set()).update(verdict for verdict, _, _ in judge(each, usage, decisions))
+    direct = collections.Counter(
+        "not_approved" if NO in found else "approved" if found == {OK} else "unsure" for found in verdicts.values()
+    )
+    brought = set().union(*(versions for _, _, versions in usage.locks)) - verdicts.keys()
+    rejected = [key for key in brought if decisions.get(decided_in(decisions, key), {}).get("status") == "rejected"]
+    attention = collections.Counter(kind for kind, _, _ in stale_findings(project, config))
+    return {
+        "decisions": dict(collections.Counter(each.get("status", "?") for each in decisions.values()).most_common()),
+        "scopes": dict(collections.Counter(each.get("scope", "?") for each in decisions.values()).most_common()),
+        "ecosystems": dict(collections.Counter(key.split("/")[0] for key in decisions).most_common()),
+        "in_use": in_use,
+        "direct": {name: direct[name] for name in ("approved", "not_approved", "unsure")},
+        "transitive_rejected": len(rejected),
+        "copied_files": sum("sha256" in pin for each in decisions.values() for pin in each.get("pinned", {}).values()),
+        "advisories": kept["advisories"] | {"asked": kept["asked"], "gaps": kept["gaps"]} if kept else None,
+        "attention": {"unreviewed": len(unreviewed(project))}
+        | {name: attention[name] for name in ("facts", "proposed", "accepted", "reminder")},
+        "unread": len(unread(usage)),
+    }
+
+
+STATS_WIDTH = 27  # of the first column, for the longest name below
+ATTENTION = {
+    "unreviewed": "no trust analysis",
+    "facts": "old or unchecked facts",
+    "proposed": "waiting for a yes or a no",
+    "accepted": "expired acceptances",
+    "reminder": "due reminders",
+}
+
+
+def transitive_cell(counts: Collection[Table]) -> str:
+    """Of one ecosystem or of several, and never a number that looks whole and isn't."""
+    known = sum(each["transitive"] or 0 for each in counts)
+    if all(each["complete"] for each in counts):
+        return str(known)
+    return f"{known}+" if known else "?"
+
+
+def totals_in(found: Table) -> tuple[str, str, str]:
+    """Decided, direct and transitive."""
+    locking = [each for ecosystem, each in found["in_use"].items() if ecosystem in WITH_LOCKS]
+    direct = sum(each["direct"] for each in found["in_use"].values())
+    return str(sum(found["decisions"].values())), str(direct), transitive_cell(locking)
+
+
+def print_table(rows: Sequence[tuple[str, ...]]) -> None:
+    """The first column to the left, numbers to the right."""
+    widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
+    widths[0] = max(widths[0], STATS_WIDTH)
+    for first, *cells in rows:
+        numbers = [f"{cell:>{width}}" for cell, width in zip(cells, widths[1:], strict=True)]
+        print(harmless_text("  ".join([f"{first:<{widths[0]}}", *numbers])))
+
+
+def print_counts(title: str, counts: dict[str, int]) -> None:
+    print(f"\n{title}")
+    for name, count in counts.items():
+        print(f"  {name:<{STATS_WIDTH - 2}}  {count:>7}")
+
+
+def print_packages(found: Table) -> None:
+    decided, in_use = found["ecosystems"], found["in_use"]
+    rows = [("Packages", "decided", "direct", "transitive")]
+    for ecosystem in sorted(decided.keys() | in_use.keys()):
+        each = in_use.get(ecosystem)
+        brought = transitive_cell([each]) if each and ecosystem in WITH_LOCKS else "-"
+        direct = each["direct"] if each else 0
+        rows.append((f"  {ecosystem}", str(decided.get(ecosystem, 0)), str(direct), brought))
+    print_table([*rows, ("  total", *totals_in(found))])
+    cells = {row[-1] for row in rows[1:]}
+    if "?" in cells:
+        print("  ? no lock file says what comes along")
+    if any(cell.endswith("+") for cell in cells):
+        print("  + at least: a lock file is missing somewhere")
+    for ecosystem, each in in_use.items():
+        if each["as_of"]:
+            print(f"  {ecosystem}: transitive as of {each['as_of']}")
+
+
+def stats(options: argparse.Namespace) -> int:
+    """Only tells: audit, advisories and stale are the checks that fail. Asks nobody and runs nothing."""
+    if options.all:
+        return stats_of_all(options)
+    found = survey(find_project())
+    options.result |= found
+    print_packages(found)
+    print_counts("Decisions", {"approved": 0, "proposed": 0, "rejected": 0} | found["decisions"])
+    print_counts("Purpose", dict.fromkeys(SCOPES, 0) | found["scopes"])
+    direct, tally = found["direct"], found["advisories"]
+    in_use = {"direct, approved": direct["approved"], "direct, not approved": direct["not_approved"]}
+    in_use |= {"direct, can't tell": direct["unsure"], "transitive, rejected here": found["transitive_rejected"]}
+    print_counts("In use", in_use | {"copied files": found["copied_files"], "unread": found["unread"]})
+    if tally:
+        counts = {"answered": tally["answered"], "open, direct": tally["open_direct"]}
+        print_counts(f"Advisories, as of {tally['asked']}", counts | {"open, transitive": tally["open_transitive"]})
+    else:
+        print("\nAdvisories\n  not asked on this machine yet: advisories --used")
+    if tally and tally["gaps"]:
+        print(f"  Not everything was answered: {', '.join(tally['gaps'])}")
+    print_counts("Attention", {text: found["attention"][name] for name, text in ATTENTION.items()})
+    if found["unread"]:
+        print("\nWhat is unread may make these numbers too low: audit --no-gradle names it")
+    return OK
+
+
+def stats_of_all(options: argparse.Namespace) -> int:
+    """One line for each project this machine knows. 2 when one of them can't be read."""
+    here, folders = nearest_project(), load_repos()
+    if here and here.parent.resolve() not in {folder.resolve() for folder in folders.values()}:
+        folders = {f"{here.parent.name} (here)": here.parent} | folders
+    if not folders:
+        raise DepbookError("This machine knows no projects: repos add <folder>")
+    projects, unreadable = [], []
+    rows = [("Project", "decided", "direct", "transitive", "not approved", "open", "asked", "attention", "unread")]
+    for name, folder in folders.items():
+        try:
+            if not (folder / ".depbook").is_dir():
+                raise DepbookError("no .depbook folder")
+            found = survey(folder / ".depbook")
+        except (DepbookError, *ODD) as error:
+            projects.append({"name": name, "folder": folder, "error": str(error)})
+            unreadable.append(f"UNSURE {name}: can't read {folder}: {error}")
+            continue
+        projects.append({"name": name, "folder": folder, "error": None} | found)
+        tally = found["advisories"]
+        # A + where a source or a file didn't answer, so there may be more
+        opened = f"{tally['open']}{'+' if tally['gaps'] else ''}" if tally else "?"
+        numbers = (str(found["direct"]["not_approved"]), opened, tally["asked"] if tally else "never")
+        rows.append((name, *totals_in(found), *numbers, str(sum(found["attention"].values())), str(found["unread"])))
+    print_table(rows)
+    cells = {cell for row in rows[1:] for cell in row[1:]}
+    if "?" in cells:
+        print("? unknown: no lock file says what comes along, or advisories --used never ran here")
+    if any(cell.endswith("+") for cell in cells):
+        print("+ at least: a lock file is missing, or not everything was answered")
+    for line in unreadable:
+        print(harmless_text(line))
+    options.result["projects"] = projects
+    return UNSURE if unreadable else OK
 
 
 # --- Commands that read
@@ -3986,11 +4192,9 @@ def advisories(options: argparse.Namespace) -> int:
     return conclude(problems, config, options.result)
 
 
-def stale(options: argparse.Namespace) -> int:
-    """What needs another look today, by its dates. Offline: advisories finds the new ones."""
-    project = find_project()
-    config = load_config(project)
-    findings = []  # (kind, key, text)
+def stale_findings(project: Path, config: Table) -> list[tuple[str, str, str]]:
+    """[(kind, key, text)] of what needs another look today, by its dates."""
+    findings = []
     for key in keys(project / "book"):
         checked = header(entry(project / "book", key)).get("checked")
         if not checked:
@@ -4017,6 +4221,14 @@ def stale(options: argparse.Namespace) -> int:
             findings.append(
                 ("proposed", key, f"{versions} proposed {pending['date']}, still waiting for a yes or a no")
             )
+    return findings
+
+
+def stale(options: argparse.Namespace) -> int:
+    """Offline: advisories finds the new ones."""
+    project = find_project()
+    config = load_config(project)
+    findings = stale_findings(project, config)
     print("\n".join(f"{key}: {text}" for _, key, text in findings) or "Nothing is stale")
     options.result["findings"] = [{"kind": kind, "package": written(key), "text": text} for kind, key, text in findings]
     return conclude({"stale"} if findings else set(), config, options.result)
@@ -5483,6 +5695,8 @@ def build_parser() -> argparse.ArgumentParser:
     taking.add_argument("--versions", action="append", help="a range, repeatable: only within it")
     command("compare", compare, "is a copied file the published one, and of which version", "package", "file")
     command("stale", stale, "due reminders, old facts, waiting proposals, expired acceptances")
+    counting = command("stats", stats, "the whole project in numbers: direct, transitive, approved, open. Offline")
+    counting.add_argument("--all", action="store_true", help="one line for each project this machine knows")
 
     section("check the whole project")
     auditing = command("audit", audit, "is everything the project uses approved")

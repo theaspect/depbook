@@ -34,6 +34,7 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `advisories --from <file>` | The same for every version in a list, one `maven:g:a@1.2` a line. `-` reads it from the input |
 | `advisories --gradle-cache` | The same for every version Gradle has downloaded on this machine, for any project |
 | `advisories ... --since 2026-12-01` | Only the advisories published from that day on |
+| `stats [--all]` | The project in numbers: decisions, packages in use, direct and transitive, what isn't approved, open advisories, what to look at. Offline. `--all`: a line for each project that `repos` lists. See below |
 | `stale` | Reminders that are due, old facts, waiting proposals, expired acceptances. By date, offline |
 
 **For a script** add `--output json`, which every command takes: one JSON object on stdout, and errors on stderr. Never parse the text,
@@ -49,6 +50,15 @@ which may change with any release.
   counts an advisory again from the morning of `until`, so `last_day` is the last day it holds. A tool that still holds it on its end date
   gets `last_day`.
 - **The exit code is the verdict:** 0 is fine, and anything else isn't, also when a script finds nothing in the lists.
+
+**`stats` only tells,** with exit 0. `audit`, `advisories --used` and `stale` are the checks, and name what it counts.
+- *Direct* is what the project's files name, *transitive* what comes along by the lock files. `?` is unknown and `5+` at least 5, when no
+  lock file says it all. `-` stands at actions and images, as nobody reads what they bring.
+- It asks nobody and runs no Gradle. Open advisories, and what Gradle resolves, are as of the last `advisories --used` on this machine,
+  without `--in`, `--since`, `--from` or names. So run that first when the day it shows is old. An `accept` since then isn't counted yet.
+- `--all` exits with 2 when a project can't be read. It shows other projects' numbers: for the user, never to be written into a project.
+- In JSON: `decisions`, `ecosystems` and `scopes` of the decided packages, `in_use` by ecosystem (`transitive` is null when unknown), `direct`, `transitive_rejected`, `copied_files`,
+  `advisories` (null when never asked), `attention`, `unread`. With `--all` the same for each of `projects`.
 
 **Check the whole project** (same exit codes)
 

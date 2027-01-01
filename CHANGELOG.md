@@ -3,6 +3,12 @@
 What a user of depbook notices, newest on top. The reasons are in the
 [decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
 
+## 0.10.0
+
+**New:**
+- `stats` shows the project in numbers, offline: decisions, direct and transitive packages, what isn't approved, open advisories and what to
+  look at. `stats --all` has a line for each project this machine knows. Advisories are as of the last `advisories --used` here.
+
 ## 0.9.0
 
 **Look at this before you update:** `advisories --used` now asks about copied files too, and whatever else a decision pins. It said

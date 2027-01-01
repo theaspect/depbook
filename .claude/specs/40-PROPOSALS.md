@@ -121,6 +121,13 @@ With Gradle `audit` already judged every version in use, and says "no" with the 
 - Not built: exit 0 with an old answer. It can't know of a new advisory, and that is what the run is for (D002). A project that wants it
   has `warn_only=no-answer`.
 
+## After 0.9.0: the whole state at a glance (2027-01-01)
+
+*Asked for:* statistics that show the state of the whole supply chain, offline, with direct and transitive packages apart.
+*Why:* `audit`, `advisories --used`, `stale` and `list` each tell a part.
+- Built: `stats`, and `stats --all` for every project on the machine (D064).
+- Not built: a score, which would be read instead of the numbers.
+
 ## After 0.6.0: a reviewed copy that clears a version (2026-12-30)
 
 *Asked for:* when only a project's own feed flags a version, and the copy GitHub reviewed leaves it out, don't count it.

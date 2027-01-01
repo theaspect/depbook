@@ -51,6 +51,9 @@ python .claude/skills/depbook/depbook.py advisories --used # every version in us
 python .claude/skills/depbook/depbook.py advisories --used --since 2026-12-01 # only what was published since
 ```
 
+`stats` sums the project up offline: direct and transitive packages, what isn't approved, open advisories. `stats --all` has a line for
+each of your projects.
+
 For a script, every command takes `--output json`.
 
 Run `lint` and `audit` on each pull request. Run `advisories --used` and `stale` on a schedule: a new advisory shouldn't
