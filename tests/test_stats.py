@@ -78,7 +78,15 @@ class Stats(ProjectTest):
         self.assertIn("not asked", self.stats())  # those saw only a part
         self.run_command("advisories", "--used")
         output = self.stats()
-        for row in (f"Advisories, as of {TODAY}", "answered 0", "open, direct 0", "open, transitive 1"):
+        for row in (
+            f"Advisories, as of {TODAY}",
+            "answered 0",
+            "open, direct 0",
+            "open, copied 0",
+            "open, transitive 1",
+            "medium 1",
+            "high 0",
+        ):
             self.shows(row, output)
         self.file("package.json", {"dependencies": {"a": "^1.4.0"}})
         self.run_command("advisories", "--used")
@@ -86,6 +94,38 @@ class Stats(ProjectTest):
         self.sources["https://api.osv.dev"] = OSError("down")
         self.run_command("advisories", "--used")
         self.assertIn("Not everything was answered: no-answer", self.stats())
+
+    def totals(self, *packages):
+        """Keeps the totals of a run that found these: (package, advisory, severity)."""
+        told = [
+            {"package": package, "advisories": [{"id": name, "severity": severity, "counts": True}]}
+            for package, name, severity in packages
+        ]
+        count = len({name for _, name, _ in packages})
+        result = {"packages": told, "tally": {"advisories": count, "answered": 0, "open": count}}
+        usage = depbook.read_usage(self.project, depbook.load_config(self.project))
+        depbook.keep_totals(self.project, usage, {("npm/copy", "1.0")}, result, set())
+
+    def test_copies_and_severities(self):
+        self.file("package.json", {"dependencies": {"a": "^1.4.0"}})
+        self.totals(
+            ("npm:a", "GHSA-1", "low"),
+            ("npm:copy", "GHSA-1", "high"),  # the same one: counted once, as the worst that was said
+            ("npm:copy", "GHSA-2", "critical"),
+            ("npm:b", "GHSA-3", "unknown"),
+        )
+        output = self.stats()
+        for row in (
+            "open, direct 1",
+            "open, copied 1",
+            "open, transitive 1",
+            "critical 1",
+            "high 1",
+            "low 0",
+            "unknown 1",
+        ):
+            self.shows(row, output)
+        self.shows(f"project (here) 0 1 ? 1 3 2+ {TODAY} 0 0", self.stats("--all"))
 
     def test_what_gradle_said_the_last_time(self):
         self.file("build.gradle", "dependencies { implementation 'g:a:1.0' }")
@@ -97,6 +137,7 @@ class Stats(ProjectTest):
         self.shows("maven 0 1 7", self.stats())
         self.shows("maven: transitive as of 2026-12-30", self.stats())
         self.assertNotIn("pypi", self.stats())  # gone since then
+        self.shows("not known yet: advisories --used", self.stats())  # 0.10.0 kept no severities
 
     def test_all_projects(self):
         self.file("package.json", {"dependencies": {"a": "^1.4.0"}})
@@ -104,8 +145,8 @@ class Stats(ProjectTest):
         depbook.write(other / ".depbook/config.toml", 'group = "work"\n')
         depbook.save_repos({"other": other})
         output = self.stats("--all")
-        self.shows("project (here) 0 1 ? 1 ? never 0 0", output)
-        self.shows("other 0 0 0 0 ? never 0 0", output)
+        self.shows("project (here) 0 1 ? 1 ? ? never 0 0", output)
+        self.shows("other 0 0 0 0 ? ? never 0 0", output)
         depbook.save_repos({"project": self.project.parent, "gone": self.root / "gone"})
         told = self.told("--all", code=depbook.UNSURE)
         self.assertEqual([each["name"] for each in told["projects"]], ["project", "gone"])

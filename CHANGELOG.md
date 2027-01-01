@@ -3,6 +3,11 @@
 What a user of depbook notices, newest on top. The reasons are in the
 [decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
 
+## 0.10.1
+
+- `stats` says how severe the open advisories are, and `stats --all` how many are high or critical. Run `advisories --used` once for it.
+- **Fixed:** `stats` counted open advisories on copied files as direct. They have a line of their own.
+
 ## 0.10.0
 
 **New:**

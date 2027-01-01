@@ -127,6 +127,8 @@ With Gradle `audit` already judged every version in use, and says "no" with the 
 *Why:* `audit`, `advisories --used`, `stale` and `list` each tell a part.
 - Built: `stats`, and `stats --all` for every project on the machine (D064).
 - Not built: a score, which would be read instead of the numbers.
+- Built after a first try on a large project (0.10.1): copied files apart from direct ones, and open advisories by severity. Most were low,
+  and one total looked worse than it was. Those without a severity have a line too, or they would seem harmless.
 
 ## After 0.6.0: a reviewed copy that clears a version (2026-12-30)
 

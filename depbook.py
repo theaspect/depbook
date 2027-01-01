@@ -52,7 +52,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.10.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.10.1"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -3762,6 +3762,7 @@ def osv_listed(url: str, releases: list[Keyed], config: Table) -> set[Keyed]:
 
 
 WITH_LOCKS = ("npm", "pypi", "maven")  # where a lock file or Gradle says what comes along
+STATS_SEVERITIES = (*reversed(SEVERITIES), "unknown")  # the worst first
 
 
 def count_in_use(usage: Usage) -> dict[str, Table]:
@@ -3789,15 +3790,25 @@ def last_run(project: Path) -> str:
 
 
 def keep_totals(project: Path, usage: Usage, copied: Collection[Keyed], result: Table, problems: set[str]) -> None:
-    direct = {written(key) for key in {each.key for each in usage.declared} | {key for key, _ in copied}}
-    counting = [
-        (package["package"] in direct, advisory["id"])
-        for package in result["packages"]
-        for advisory in package["advisories"]
-        if advisory["counts"]
-    ]
-    open_directly = len({name for is_direct, name in counting if is_direct})
-    tally = result["tally"] | {"open_direct": open_directly, "open_transitive": result["tally"]["open"] - open_directly}
+    declared = {written(each.key) for each in usage.declared}
+    copies = {written(key) for key, _ in copied} - declared
+    brought_by, severities = {}, {}  # of each open advisory: who brings it in, and how severe it is
+    for package in result["packages"]:
+        name = package["package"]
+        how = "direct" if name in declared else "copied" if name in copies else "transitive"
+        for advisory in package["advisories"]:
+            if advisory["counts"]:
+                brought_by.setdefault(advisory["id"], set()).add(how)
+                severities.setdefault(advisory["id"], set()).add(advisory["severity"])
+    # One that comes in several ways counts once, for the way that is easiest to change
+    ways = collections.Counter(
+        next(way for way in ("direct", "copied", "transitive") if way in found) for found in brought_by.values()
+    )
+    levels = collections.Counter(
+        next(level for level in STATS_SEVERITIES if level in found) for found in severities.values()
+    )
+    tally = result["tally"] | {f"open_{way}": ways[way] for way in ("direct", "copied", "transitive")}
+    tally["open_by_severity"] = {level: levels[level] for level in STATS_SEVERITIES}
     gaps = sorted(problems & {"no-answer", "no-source", "unread"})
     totals = {"asked": today().isoformat(), "advisories": tally, "gaps": gaps, "in_use": count_in_use(usage)}
     remember(last_run(project), totals)
@@ -3909,11 +3920,16 @@ def stats(options: argparse.Namespace) -> int:
     print_counts("In use", in_use | {"copied files": found["copied_files"], "unread": found["unread"]})
     if tally:
         counts = {"answered": tally["answered"], "open, direct": tally["open_direct"]}
-        print_counts(f"Advisories, as of {tally['asked']}", counts | {"open, transitive": tally["open_transitive"]})
+        counts |= {"open, copied": tally.get("open_copied", 0), "open, transitive": tally["open_transitive"]}
+        print_counts(f"Advisories, as of {tally['asked']}", counts)
     else:
         print("\nAdvisories\n  not asked on this machine yet: advisories --used")
     if tally and tally["gaps"]:
         print(f"  Not everything was answered: {', '.join(tally['gaps'])}")
+    if tally and "open_by_severity" in tally:
+        print_counts("Open, by severity", tally["open_by_severity"])
+    elif tally:  # kept by 0.10.0
+        print("\nOpen, by severity\n  not known yet: advisories --used")
     print_counts("Attention", {text: found["attention"][name] for name, text in ATTENTION.items()})
     if found["unread"]:
         print("\nWhat is unread may make these numbers too low: audit --no-gradle names it")
@@ -3928,7 +3944,9 @@ def stats_of_all(options: argparse.Namespace) -> int:
     if not folders:
         raise DepbookError("This machine knows no projects: repos add <folder>")
     projects, unreadable = [], []
-    rows = [("Project", "decided", "direct", "transitive", "not approved", "open", "asked", "attention", "unread")]
+    rows = [
+        ("Project", "decided", "direct", "transitive", "not approved", "open", "high+", "asked", "attention", "unread")
+    ]
     for name, folder in folders.items():
         try:
             if not (folder / ".depbook").is_dir():
@@ -3942,14 +3960,22 @@ def stats_of_all(options: argparse.Namespace) -> int:
         tally = found["advisories"]
         # A + where a source or a file didn't answer, so there may be more
         opened = f"{tally['open']}{'+' if tally['gaps'] else ''}" if tally else "?"
-        numbers = (str(found["direct"]["not_approved"]), opened, tally["asked"] if tally else "never")
+        severities = tally.get("open_by_severity") if tally else None
+        # An unknown severity may be a high one
+        severe = (
+            f"{severities['critical'] + severities['high']}{'+' if severities['unknown'] else ''}"
+            if severities
+            else "?"
+        )
+        asked = tally["asked"] if tally else "never"
+        numbers = (str(found["direct"]["not_approved"]), opened, severe, asked)
         rows.append((name, *totals_in(found), *numbers, str(sum(found["attention"].values())), str(found["unread"])))
     print_table(rows)
     cells = {cell for row in rows[1:] for cell in row[1:]}
     if "?" in cells:
-        print("? unknown: no lock file says what comes along, or advisories --used never ran here")
+        print("? unknown: no lock file says what comes along, or advisories --used has to run here")
     if any(cell.endswith("+") for cell in cells):
-        print("+ at least: a lock file is missing, or not everything was answered")
+        print("+ at least: a lock file is missing, not everything was answered, or a severity is unknown")
     for line in unreadable:
         print(harmless_text(line))
     options.result["projects"] = projects

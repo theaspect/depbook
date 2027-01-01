@@ -56,6 +56,8 @@ which may change with any release.
   lock file says it all. `-` stands at actions and images, as nobody reads what they bring.
 - It asks nobody and runs no Gradle. Open advisories, and what Gradle resolves, are as of the last `advisories --used` on this machine,
   without `--in`, `--since`, `--from` or names. So run that first when the day it shows is old. An `accept` since then isn't counted yet.
+- An open advisory counts once: as direct, else as *copied* (a pinned file, which the `direct` column leaves out), else as transitive. Its
+  severity is the worst that a source gives. `high+` in `--all` is high and critical together.
 - `--all` exits with 2 when a project can't be read. It shows other projects' numbers: for the user, never to be written into a project.
 - In JSON: `decisions`, `ecosystems` and `scopes` of the decided packages, `in_use` by ecosystem (`transitive` is null when unknown), `direct`, `transitive_rejected`, `copied_files`,
   `advisories` (null when never asked), `attention`, `unread`. With `--all` the same for each of `projects`.
