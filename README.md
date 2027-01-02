@@ -49,6 +49,7 @@ python .claude/skills/depbook/depbook.py lint              # offline, also good 
 python .claude/skills/depbook/depbook.py audit             # is everything the project uses approved
 python .claude/skills/depbook/depbook.py advisories --used # every version in use, with all it brings along
 python .claude/skills/depbook/depbook.py advisories --used --since 2026-12-01 # only what was published since
+python .claude/skills/depbook/depbook.py advisories --used --open # only what needs an answer, one line if nothing does
 ```
 
 `stats` sums the project up offline: direct and transitive packages, what isn't approved, open advisories. `stats --all` has a line for

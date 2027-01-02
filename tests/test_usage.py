@@ -321,6 +321,39 @@ dependencies {
         self.assertIs(self.uses()["maven:g:a@1.6.0"], False)
         self.assertNotIn("no library in a configuration", self.run_command("advisories", "--used")[1])
 
+    def test_a_gap_that_the_project_accepts(self):
+        self.gradle_project()
+        where = str(self.project.parent)
+        gone = ("unresolved", "g:gone:1", "koverJvmAgent", where, "library")
+        run = self.gradle_says(*self.shipped(("g:a", "1.4.1")), gone)
+        self.assertEqual(self.run_command("audit")[0], depbook.UNSURE)
+        self.run_command("config", "gradle_gaps=koverJvmAgent")
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.OK, output)
+        self.assertIn("Accepted in gradle_gaps: Gradle couldn't resolve g:gone:1 (koverJvmAgent)", output)
+        self.assertIn("1 accepted in gradle_gaps", self.run_command("advisories", "--used", "--open")[1])
+        run.return_value.append(("unresolved", "g:new:1", "testRuntimeClasspath", where, "library"))  # a new one counts
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("UNSURE Gradle couldn't resolve g:new:1", output)
+        run.return_value[-2:] = []
+        self.assertIn("misses nothing in a configuration koverJvmAgent", self.run_command("advisories", "--used")[1])
+
+    def test_a_gap_in_what_may_ship_is_never_accepted(self):
+        self.gradle_project()
+        gone = ("unresolved", "g:gone:1", "server", str(self.project.parent), "library")
+        self.gradle_says(*self.shipped(("g:a", "1.4.1")), gone)
+        self.run_command("config", "gradle_gaps=server")
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("gradle_gaps takes it once gradle_build names it too", output)
+        self.run_command("config", "gradle_build=server")
+        self.assertEqual(self.run_command("audit")[0], depbook.OK)
+        for wrong in (["gradle_gaps=runtimeClasspath"], ["gradle_gaps=server", "gradle_runtime=server"]):
+            code, output = self.run_command("config", *wrong)
+            self.assertEqual(code, depbook.UNSURE)
+            self.assertIn("gets into the product", output)
+
     def test_a_setting_that_sorts_nothing_is_told(self):
         self.gradle_project()
         self.gradle_says(*self.shipped(("g:a", "1.4.1")), *self.shipped(("g:s", "1"), configuration="server"))

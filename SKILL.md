@@ -34,8 +34,9 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 | `advisories --from <file>` | The same for every version in a list, one `maven:g:a@1.2` a line. `-` reads it from the input |
 | `advisories --gradle-cache` | The same for every version Gradle has downloaded on this machine, for any project |
 | `advisories ... --since 2026-12-01` | Only the advisories published from that day on |
+| `advisories ... --open` | Only what needs an answer: open advisories, and what nobody could say. One line when there is nothing, so it fits a daily run. With `warn_only=no-source` packages without a source are only a number there |
 | `stats [--all]` | The project in numbers: decisions, packages in use, direct and transitive, what isn't approved, open advisories, what to look at. Offline. `--all`: a line for each project that `repos` lists. See below |
-| `stale` | Reminders that are due, old facts, waiting proposals, expired acceptances. By date, offline |
+| `stale` | Reminders that are due, old facts, waiting proposals, expired acceptances. By date, offline. Acceptances that end within `accept_warn_days` are a warning, with exit 0 |
 
 **For a script** add `--output json`, which every command takes: one JSON object on stdout, and errors on stderr. Never parse the text,
 which may change with any release.
@@ -46,6 +47,8 @@ which may change with any release.
   `can't tell` or `not listed`.
 - Also there: `unanswered` with a `reason` (`http-404`, `timeout`, `limit`, `no-answer`, `unreadable`, `unknown-version`), `osv_only`,
   `unread`, `foreign`, `private`, `tally` (`advisories`, `answered`, `open`) and `problems`, by the names under `warn_only`.
+  With `--used` also `unneeded` (acceptances to drop) and `accepted_gaps` (by `gradle_gaps`). `--open` leaves nothing out here: go by `counts`.
+- `stale`: `findings`, and `ending` with the `days` each acceptance still has.
 - `list --accepted`: `accepted`, for generating or comparing another tool's list, such as that of a gate in CI. **Mind the end:** depbook
   counts an advisory again from the morning of `until`, so `last_day` is the last day it holds. A tool that still holds it on its end date
   gets `last_day`.
@@ -66,6 +69,11 @@ which may change with any release.
 - **What Gradle couldn't resolve** in a configuration that may ship makes everything *not known* that isn't on a `runtimeClasspath`:
   the missing part could bring it. `advisories --used` names that configuration, in JSON as `runtime_gaps`. If nobody ships it,
   add it to `gradle_build`.
+- **Exit 2 for what Gradle can't resolve** stays also where nobody ships it, as that version went unchecked. When it can't be repaired, such as
+  for a coverage plugin, the user may accept it: `config gradle_gaps=koverJvmAgent`. Then it is a note, and a gap anywhere else still counts.
+  It takes no configuration that may get into the product.
+- **"Is accepted, but no source has it for a version in use"** comes only after a full `advisories --used` in which everything answered. Propose
+  to drop that acceptance, unless a version that isn't among those in use needs it. A package that is gone altogether isn't named.
 - *Runtime* may be more than what ships: each module counts, also a library module that no one deploys by itself. It can have an older version
   there than the service that uses it. The files of an advisory name the modules.
 - What Gradle said is judged by today's decisions. A dependency that changed in the files since then is judged without it.
@@ -483,7 +491,7 @@ jobs:
           key: depbook-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: depbook- # the latest one
       - name: Advisories on everything in use
-        run: python3 "$DEPBOOK" advisories --used # config warn_only=... says what doesn't fail it
+        run: python3 "$DEPBOOK" advisories --used --open # config warn_only=... says what doesn't fail it
         timeout-minutes: 15 # less than the job has, so that what it has learned is still kept
       - name: Facts to look up again
         if: ${{ !cancelled() }}
@@ -545,6 +553,7 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `critical_age_days` | 3 | The same, when it fixes a critical advisory |
 | `stale_days` | 182 | Facts older than this are stale |
 | `proposed_days` | 14 | A proposal waiting longer than this is stale |
+| `accept_warn_days` | 7 | `stale` names an acceptance this many days before it ends. 0: never |
 | `update_from` | `theaspect/depbook` | The GitHub repository `update` reads |
 | `osv_urls` | `https://api.osv.dev` | OSV databases, all asked. A mirror or private one must speak OSV's API |
 | `osv_ecosystems` | npm, maven, pypi | More to ask OSV about: `config osv_ecosystems=cargo:crates.io` |
@@ -553,6 +562,7 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `gradle_plugins` | Kotlin's | Under which package a plugin is decided: `config gradle_plugins=com.x.id:com.x:x-gradle`. Else `com.x.id:com.x.id.gradle.plugin` |
 | `gradle_runtime` | none | Gradle configurations that get into the product, beside every `runtimeClasspath`: `config gradle_runtime=server` |
 | `gradle_build` | none | Those that don't, such as a code generator's |
+| `gradle_gaps` | none | Configurations nobody ships where a dependency that Gradle can't resolve is a note and not exit 2: `config gradle_gaps=koverJvmAgent` |
 | `gradle_env` | none | Environment variables Gradle gets besides the harmless ones: `config gradle_env=REPO_PASSWORD` |
 | `pin_actions` | true | Whether `audit` wants GitHub Actions pinned by commit |
 | `pin_images` | true | Whether `audit` wants Docker images pinned by digest |

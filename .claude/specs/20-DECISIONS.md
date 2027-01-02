@@ -2,6 +2,23 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D067 — A scheduled run says only what to do, and what it didn't look at (2027-01-02)
+
+`--open` leaves out what is answered. Its last line counts versions, private packages and accepted gaps, so that "nothing open" can't hide them.
+Packages without a source are only a number too once `warn_only` names `no-source`. Any other kind is printed even then.
+Acceptances that end soon, or that nothing needs, are told and never change the exit code. The second kind only after a full run without gaps.
+*Why:* a project kept a script of its own for these, as the full text had thousands of lines. Rejected: leaving the answered ones out of the
+JSON, which scripts read already; exit 1 for what ends soon, which fails everybody's build a week early; naming acceptances for packages that
+are gone, since a tool that no file names looks the same.
+
+## D066 — A person names the gaps that are fine (2027-01-02)
+
+`gradle_gaps` takes configurations. What Gradle can't resolve there is a note. It is refused for what gets into the product, and waits while
+nobody has sorted that configuration.
+*Why:* a coverage plugin has gaps that can't be repaired, so a run with Gradle never ended with 0. Rejected: doing it for every configuration
+known not to ship, since that version went unchecked and a build tool runs code too; `warn_only=unread`, which also lets through a run where
+Gradle failed.
+
 ## D065 — What ships is what Gradle has on a runtime classpath, or what a person says (2027-01-02)
 
 Every `...untimeClasspath` of a project counts, but those of tests and `buildSrc`. When one of them has gaps, or a build has none, a library

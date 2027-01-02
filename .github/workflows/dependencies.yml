@@ -55,7 +55,7 @@ jobs:
           key: depbook-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: depbook- # the latest one
       - name: Advisories on everything in use
-        run: python3 "$DEPBOOK" advisories --used # config warn_only=... says what doesn't fail it
+        run: python3 "$DEPBOOK" advisories --used --open # config warn_only=... says what doesn't fail it
         timeout-minutes: 15 # less than the job has, so that what it has learned is still kept
       - name: Facts to look up again
         if: ${{ !cancelled() }}

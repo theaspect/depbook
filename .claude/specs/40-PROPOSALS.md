@@ -140,6 +140,13 @@ With Gradle `audit` already judged every version in use, and says "no" with the 
 - Changed after a second run: two configurations of a coverage plugin couldn't be resolved, and made everything "not known" without
   saying why. Asked for was that plugins' libraries stay "not at runtime" then. Instead such common configurations are known, and a gap
   is named. Built: a setting with a comma is refused, and a name that sorts nothing is told.
+- Changed in 0.12.0: only a note, and exit 0, for what Gradle can't resolve in a configuration that nobody ships. A person names those
+  configurations (D066).
+
+## After 0.11.0: depbook instead of a project's own scripts in CI (0.12.0, 2027-01-02)
+
+- Built (D067): only what is open, a warning before an acceptance ends, and acceptances that nothing needs any more.
+- Not built: naming acceptances for packages that are gone altogether.
 
 ## After 0.6.0: a reviewed copy that clears a version (2026-12-30)
 

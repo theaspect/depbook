@@ -53,7 +53,7 @@ from pathlib import Path
 
 OK, NO, UNSURE = 0, 1, 2  # exit codes; UNSURE is also argparse's code for a usage error
 HERE = Path(__file__).resolve().parent
-VERSION = "0.11.0"  # the same as in pyproject.toml, which projects don't get
+VERSION = "0.12.0"  # the same as in pyproject.toml, which projects don't get
 TOOL = ("depbook.py", "SKILL.md", "LICENSE")  # what install and update copy into a project
 TOOL_FOLDER = ".claude/skills/depbook"
 GITHUB_API = "https://api.github.com/"
@@ -68,6 +68,7 @@ CONFIG = {
     "critical_age_days": 3,  # the shorter wait of a release that fixes a critical advisory
     "stale_days": 182,  # a package's facts are looked up again after this
     "proposed_days": 14,  # a proposal waits this long for a yes or a no
+    "accept_warn_days": 7,  # stale names an acceptance this long before it ends
     "update_from": "theaspect/depbook",  # the GitHub repository update reads
     "osv_urls": ["https://api.osv.dev"],  # every one is asked; each must speak OSV's API
     # Our ecosystem -> OSV's name for it. No GitHub Actions: asked on 2026-12-26 about tj-actions/changed-files 45.0.7,
@@ -77,6 +78,7 @@ CONFIG = {
     "gradle_env": [],  # environment variables Gradle gets beside GRADLE_ENV, such as a private repository's password
     "gradle_runtime": [],  # Gradle configurations that get into the product, beside every runtimeClasspath
     "gradle_build": [],  # those that don't, beside BUILD_CONFIGURATIONS
+    "gradle_gaps": [],  # of those that don't: where a dependency that Gradle can't resolve is only a note
     "gradle_plugins": {},  # a plugin's id -> the group:artifact it is decided under
     "maven_urls": ["https://repo1.maven.org/maven2", "https://plugins.gradle.org/m2"],  # asked in turn for dates
     # Where lock files may take npm packages from; a proxy of your own goes here
@@ -330,10 +332,14 @@ def load_config(project: Path | None) -> Table:
         raise DepbookError(f"ci takes planned or declined, and why: ci='declined: ...', not {own['ci']}")
     for line in own.get("versions_in", []):
         parse_versions_in(line)
-    for setting in ("gradle_runtime", "gradle_build"):
+    for setting in ("gradle_runtime", "gradle_build", "gradle_gaps"):
         for name in own.get(setting, []):
             if re.search(r"[,\s]", name):  # it would match nothing
                 raise DepbookError(f"{setting} takes one name each time: {setting}=a {setting}=b, not {name}")
+    for name in own.get("gradle_gaps", []):
+        is_shipped = name.endswith("untimeClasspath") and not re.match(TEST_CONFIGURATION, name)
+        if is_shipped or name in own.get("gradle_runtime", []):
+            raise DepbookError(f"gradle_gaps can't take {name}: what it holds gets into the product")
     for problem in filter(None, map(pattern_problem, own.get("private", []))):  # it would match nothing, and send names
         raise DepbookError(f"The setting private: {problem}")
     return CONFIG | own | {"osv_ecosystems": CONFIG["osv_ecosystems"] | own.get("osv_ecosystems", {})}
@@ -1438,6 +1444,7 @@ class Answer(typing.NamedTuple):
     lines: list[str]
     found: int  # how many advisories it lists
     failed: bool  # whether a source didn't answer
+    open_lines: list[str]  # those of lines that need an answer
     data: Table  # the same for --json
 
 
@@ -1470,7 +1477,8 @@ def look_up_advisories(
         "problems": sorted(problems),
     }
     lines = [*first.lines, "  Filed for its new name:", *(f"  {line}" for line in second.lines)]
-    return Answer(problems, lines, first.found + second.found, first.failed or second.failed, data)
+    still_open = [*first.open_lines, "  Filed for its new name:", *(f"  {line}" for line in second.open_lines)]
+    return Answer(problems, lines, first.found + second.found, first.failed or second.failed, still_open, data)
 
 
 def look_up_name(
@@ -1600,7 +1608,9 @@ def look_up_name(
         shown = sorted(places)
         lines.append(f"  used in: {', '.join(shown[:5])}{f' and {len(shown) - 5} more' if len(shown) > 5 else ''}")
     problems = {"no-answer"} if gaps else set() if answers else {"no-source"}
+    above, still_open = lines[1:], []
     for group in groups:
+        start = len(lines)
         matching = {
             name: terms for name, terms in acceptances.items() if any(name in each["names"] for _, each in group)
         }
@@ -1630,6 +1640,11 @@ def look_up_name(
         found.append(told | {"accepted": terms, "lapsed": lapses, "counts": not is_accepted and not is_minor})
         if not is_accepted and not is_minor:
             problems.add("affected" if any(each["affected"] for _, each in group) else "unclear")
+            still_open += lines[start:]
+    count = sum(each["counts"] for each in found)
+    still_open = [f"Open for {title}: {count} of {len(groups)}{window} (asked: {asked})", *above, *still_open]
+    if problems & {"no-answer", "no-source"}:
+        still_open += [f"  {note}" for note in notes]
     lines += settled + [f"  {note}" for note in notes]
     data = {
         "package": written(key),
@@ -1640,7 +1655,7 @@ def look_up_name(
         "unanswered": [gap._asdict() for gap in gaps],
         "problems": sorted(problems),
     }
-    return Answer(problems, lines, len(groups), bool(gaps), data)
+    return Answer(problems, lines, len(groups), bool(gaps), still_open, data)
 
 
 def describe_advisory(group: list[tuple[str, Table]], answers: Collection[str]) -> Table:
@@ -1663,7 +1678,7 @@ def describe_advisory(group: list[tuple[str, Table]], answers: Collection[str]) 
     }
 
 
-def tell_tally(told: list[Table], result: Table) -> None:
+def tell_tally(told: list[Table], result: Table, only_open: bool) -> None:
     """How many advisories there are, and how many of them are answered: nobody should count by hand."""
     counts = {}
     for package in told:
@@ -1672,7 +1687,7 @@ def tell_tally(told: list[Table], result: Table) -> None:
                 counts[each["id"]] = counts.get(each["id"], False) or each["counts"]
     open_ones = sum(counts.values())
     result["tally"] = {"advisories": len(counts), "answered": len(counts) - open_ones, "open": open_ones}
-    if counts:
+    if counts and not only_open:
         print(f"Advisories: {len(counts)}. Answered: {len(counts) - open_ones}, open: {open_ones}")
 
 
@@ -1687,8 +1702,26 @@ def is_below(severities: list[str], least: str) -> bool:
     return bool(least) and max(ranks) < SEVERITIES.index(least)
 
 
-def print_answer(answer: Answer) -> set[str]:
-    print("\n".join(map(harmless_text, answer.lines)))
+def only_counted(options: argparse.Namespace, config: Table) -> set[str]:
+    """What --open gives as a number: packages without a source, when the project only warns about them."""
+    return {"no-source"} & set(config["warn_only"]) if options.open else set()
+
+
+def tell_open(problems: set[str], result: Table, accepted_gaps: Collection[str] = ()) -> None:
+    """The last line of --open, and the only one on a good day. So it says what was looked at, and what wasn't."""
+    tally = result["tally"]
+    count = f"Open: {tally['open']} of {tally['advisories']} advisories" if problems else "Nothing open"
+    extras = [f"{result['asked']} versions", f"{tally['answered']} advisories answered"]
+    without = sum(each.get("problems") == ["no-source"] for each in result["packages"])
+    extras += [f"{without} without a source"] if without else []
+    extras += [f"{len(result['private'])} private, so nobody was asked"] if result["private"] else []
+    extras += [f"{len(accepted_gaps)} accepted in gradle_gaps"] if accepted_gaps else []
+    print(f"{count} ({', '.join(extras)})")
+
+
+def print_answer(answer: Answer, only_open: bool = False, counted: Collection[str] = ()) -> set[str]:
+    if answer.problems.difference(counted) or not only_open:
+        print("\n".join(map(harmless_text, answer.open_lines if only_open else answer.lines)))
     return answer.problems
 
 
@@ -1702,14 +1735,18 @@ def verdict_of(problems: Iterable[str]) -> int:
     return worst({OK, *(PROBLEMS[problem][0] for problem in problems)})
 
 
-def conclude(problems: set[str], config: Table, result: Table) -> int:
+def conclude(problems: set[str], config: Table, result: Table, counted: Collection[str] = ()) -> int:
     """The exit code, with a warning for each problem the project doesn't want to fail for."""
     warned = problems & set(config["warn_only"])
     result |= {"problems": sorted(problems), "warned": sorted(warned)}
-    for problem in sorted(warned):
-        mark = "::warning::" if os.environ.get("GITHUB_ACTIONS") else "WARNING "
-        print(f"{mark}{problem}: {PROBLEMS[problem][1]}. Read the output above")
+    for problem in sorted(warned.difference(counted)):
+        warn(f"{problem}: {PROBLEMS[problem][1]}. Read the output above")
     return verdict_of(problems - warned)
+
+
+def warn(text: str) -> None:
+    """Something to see although the exit code is 0. GitHub shows it on the run."""
+    print(f"{'::warning::' if os.environ.get('GITHUB_ACTIONS') else 'WARNING '}{harmless_text(text)}")
 
 
 def says(each: Table) -> str:
@@ -2404,6 +2441,8 @@ class Usage:
         self.resolved: set[Keyed] = set()  # all that Gradle has
         self.runtime_gaps: dict[str, None] = {}  # why something may be missing on those classpaths
         self.configurations: set[str] = set()  # those of Gradle that have a library, or miss one
+        self.lost_in: set[str] = set()  # those that miss one
+        self.accepted_gaps: dict[str, None] = {}  # what Gradle couldn't resolve where the project allows that
         self.pins: dict[Keyed, set[str]] = {}  # (an action, the version in its comment) -> the commits really used
 
     def name(self, path: Path) -> str:
@@ -3335,8 +3374,18 @@ def resolve_gradle(usage: Usage, offline: bool, config: Table) -> None:
             usage.lock("maven", folder / "gradlew", releases, place)  # any file may declare it, so they stay together
             usage.builds.append({"folder": usage.name(folder), "place": place, "releases": [*releases]})
         usage.added |= {usage.key("maven", name, folder / "gradlew") for kind, name, *_ in found if kind == "direct"}
-        lost = [f"Gradle couldn't resolve {name} ({where[0]})" for kind, name, *where in found if kind == "unresolved"]
-        usage.notes += dict.fromkeys(lost)  # once for all the projects that miss it
+        lost = {}
+        for kind, name, configuration, *where in found:
+            if kind != "unresolved":
+                continue
+            text = f"Gradle couldn't resolve {name} ({configuration})"
+            if configuration not in config["gradle_gaps"] or "plugin" in where:
+                lost[text] = None
+            elif ships(configuration, where[0] if where else str(folder), usage, config) is False:
+                usage.accepted_gaps[text] = None
+            else:
+                lost[f"{text}. It may get into the product: gradle_gaps takes it once gradle_build names it too"] = None
+        usage.notes += lost  # once for all the projects that miss it
     for source in sorted({each.source for each in usage.declared if re.search(GRADLE_FILE, each.source)}):
         if not any((usage.root / source).resolve().is_relative_to(folder) for folder in seen):
             usage.notes.append(f"{source}: no Gradle run covered it")
@@ -3352,6 +3401,9 @@ BUILD_CONFIGURATIONS = (
 )
 
 
+TEST_CONFIGURATION = r"test|.*Test"
+
+
 def ships(configuration: str, where: str, usage: Usage, config: Table) -> bool | None:
     """Whether what a project's configuration holds gets into the product; None when only a person can say."""
     if configuration in config["gradle_runtime"]:
@@ -3360,7 +3412,7 @@ def ships(configuration: str, where: str, usage: Usage, config: Table) -> bool |
         return False
     inside = Path(where).resolve()
     parts = inside.relative_to(usage.root).parts if inside.is_relative_to(usage.root) else ()
-    if "buildSrc" in parts or re.match(r"test|.*Test", configuration):
+    if "buildSrc" in parts or re.match(TEST_CONFIGURATION, configuration):
         return False
     if configuration.endswith("untimeClasspath"):
         return True
@@ -3376,6 +3428,7 @@ def read_runtime(found: list[tuple[str, ...]], folder: Path, usage: Usage, confi
         place = where[0] if where else str(folder)
         is_lost = kind == "unresolved" and "plugin" not in where  # without what a plugin lacks, the build fails anyway
         usage.configurations |= {version} if is_lost else set()
+        usage.lost_in |= {version} if is_lost else set()
         if is_lost and ships(version, place, usage, config) is not False:
             usage.runtime_gaps[f"Gradle couldn't resolve all of its configuration {version}"] = None
         if kind not in ("plugin", "library"):
@@ -3416,11 +3469,19 @@ def runtime_text(usage: Usage, key: str, version: str) -> str:
     return f"perhaps used at runtime: {'; '.join(why)}"
 
 
-def unseen_configurations(usage: Usage, config: Table) -> list[str]:
-    """Names in the settings that sort nothing, as a misspelt one."""
-    if not usage.gradle_ran:
+def idle_settings(usage: Usage, config: Table) -> list[str]:
+    """Names in the settings that do nothing, as a misspelt one."""
+    if not usage.gradle_ran or any(reason.startswith("Gradle failed") for reason in usage.runtime_gaps):
         return []
-    return [name for name in config["gradle_runtime"] + config["gradle_build"] if name not in usage.configurations]
+    return [
+        f"Gradle has no library in a configuration {name}, which gradle_runtime or gradle_build names"
+        for name in config["gradle_runtime"] + config["gradle_build"]
+        if name not in usage.configurations
+    ] + [
+        f"Gradle misses nothing in a configuration {name}, which gradle_gaps names"
+        for name in config["gradle_gaps"]
+        if name not in usage.lost_in
+    ]
 
 
 # --- Commands on what the project uses
@@ -3535,10 +3596,13 @@ def audit(options: argparse.Namespace) -> int:
         ],
         "foreign": foreign,
         "unread": [*unread(usage)],
+        "accepted_gaps": [*usage.accepted_gaps],
     }
     for (verdict, text), files in sorted(findings.items()):
         where = f" ({', '.join(dict.fromkeys(files))})" if files else ""
         print(harmless_text(f"{'NO' if verdict == NO else 'UNSURE':<7}{text}{where}"))
+    for text in usage.accepted_gaps:
+        print(harmless_text(f"Accepted in gradle_gaps: {text}"))
     print(f"{len(declared)} declared, {len(used - declared)} more come with them")
     if waiting:
         print(f"Only Gradle knows the versions of: {', '.join(sorted(waiting))}")
@@ -3703,7 +3767,7 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
         raise DepbookError("No versions there, so nothing was asked")
     usage.notes += without_lock(usage, {"npm", "pypi"} if cached else {"npm", "pypi", "maven"})
     private = {release for release in releases if is_private(release[0], config)}
-    if private:
+    if private and not options.open:
         print(f"Private, so nobody was asked about: {', '.join(sorted({key for key, _ in private}))}")
     facts = {key: facts_for(project, config, decisions, key, others) for key, _ in releases}
     for (key, _), owner in usage.decided_as.items():
@@ -3719,11 +3783,53 @@ def advisories_in_use(project: Path, config: Table, options: argparse.Namespace)
         problems.add("unread")
         print(harmless_text(f"UNSURE {note}"))
     options.result["runtime_gaps"] = [*usage.runtime_gaps]
-    for name in unseen_configurations(usage, config):
-        print(f"Gradle has no library in a configuration {name}, which gradle_runtime or gradle_build names")
+    options.result["accepted_gaps"] = [*usage.accepted_gaps]
+    for text in [] if options.open else usage.accepted_gaps:
+        print(harmless_text(f"Accepted in gradle_gaps: {text}"))
+    for text in idle_settings(usage, config):
+        print(text)
+    options.result["unneeded"] = []
     if options.used and not (places or named or options.file or cached or options.since):
         keep_totals(project, usage, copied, options.result, problems)
-    return conclude(problems, config, options.result)
+        options.result["unneeded"] = unneeded_acceptances(usage, decisions, releases, private, options.result, problems)
+    for each in options.result["unneeded"]:
+        text = (
+            f"{each['package']}: {each['name']} is accepted, but no source has it for a version in use. To take it back"
+        )
+        print(harmless_text(f"{text}: accept {each['package']} {each['name']} --drop"))
+    if options.open:
+        tell_open(problems - only_counted(options, config), options.result, usage.accepted_gaps)
+    return conclude(problems, config, options.result, only_counted(options, config))
+
+
+def unneeded_acceptances(
+    usage: Usage,
+    decisions: dict[str, Table],
+    releases: set[Keyed],
+    private: set[Keyed],
+    result: Table,
+    problems: set[str],
+) -> list[dict[str, str]]:
+    """Accepted advisories that no source has for any version in use. Silent where anything wasn't asked or seen."""
+    if problems & {"no-answer", "unread"}:
+        return []
+    needs_gradle = not usage.gradle_ran and any(re.search(GRADLE_FILE, each.source) for each in usage.declared)
+    told = {(each["package"], each["version"]): each for each in result["packages"]}
+    named, unsure = {}, set()  # an entry -> the advisories on what it speaks for; the entries nobody can speak of
+    for key, version in releases:
+        owner = decided_in(decisions, usage.decided_as.get((key, version), key))
+        answer = told.get((written(key), version))
+        is_open_ended = needs_gradle and key.startswith("maven/")
+        if (key, version) in private or is_open_ended or not answer or "no-source" in answer.get("problems", ()):
+            unsure.add(owner)
+            continue
+        named.setdefault(owner, set()).update(name for each in answer["advisories"] for name in each["ids"])
+    return [
+        {"package": written(owner), "name": name}
+        for owner in sorted(named.keys() - unsure)
+        for name in decisions.get(owner, {}).get("accepted", {})
+        if re.match(r"[A-Z]+-", name) and name not in named[owner]  # the others are warnings of check
+    ]
 
 
 def unlocked(usage: Usage, ecosystems: Collection[str]) -> dict[str, list[str]]:
@@ -3813,10 +3919,14 @@ def report_releases(
         answers = dict(zip(noisy, pool.map(look_up, noisy), strict=True))
     if since:  # not knowing whether an old version is clean isn't news
         answers = {release: answer for release, answer in answers.items() if answer.found or answer.failed}
-    problems = set().union(*map(print_answer, answers.values()))
+    problems = set().union(
+        *(print_answer(answer, options.open, only_counted(options, config)) for answer in answers.values())
+    )
     window = f" published since {since}" if since else ""
-    print(f"{len(releases)} versions in use. For {len(releases) - len(answers)} of them no source had anything{window}")
-    if silent:
+    if not options.open:
+        nothing = len(releases) - len(answers)
+        print(f"{len(releases)} versions in use. For {nothing} of them no source had anything{window}")
+    if silent and not options.open:
         print(f"Only OSV was asked, as no readable GitHub repository is known, about: {', '.join(sorted(silent))}")
     for gap in gaps:
         problems.add("no-answer")
@@ -3828,7 +3938,7 @@ def report_releases(
         for key, version in sorted(releases - answers.keys())
     ]
     told = [answer.data for answer in answers.values()]
-    tell_tally(told, options.result)
+    tell_tally(told, options.result, options.open)
     options.result |= {
         "asked": len(releases),
         "packages": told + quiet,
@@ -4373,14 +4483,16 @@ def advisories(options: argparse.Namespace) -> int:
         answer = look_up_advisories(asked, version, facts, config, decision, False, places, options.since)
         if options.since and not answer.found and not answer.failed:  # as for --used: what is old isn't news
             answer = answer._replace(problems=set())
-        problems |= print_answer(answer)
+        problems |= print_answer(answer, options.open, only_counted(options, config))
         told["packages"].append(answer.data)
         told["unanswered"] += answer.data["unanswered"]
-        if options.packages and decisions.get(key, {}).get("covers"):
+        if options.packages and decisions.get(key, {}).get("covers") and not options.open:
             print(f"  It covers more packages. For those in use: advisories --used {written(key)}")
-    tell_tally(told["packages"], options.result)
+    tell_tally(told["packages"], options.result, options.open)
     options.result["asked"] = len(told["packages"])
-    return conclude(problems, config, options.result)
+    if options.open:
+        tell_open(problems - only_counted(options, config), options.result)
+    return conclude(problems, config, options.result, only_counted(options, config))
 
 
 def stale_findings(project: Path, config: Table) -> list[tuple[str, str, str]]:
@@ -4415,6 +4527,17 @@ def stale_findings(project: Path, config: Table) -> list[tuple[str, str, str]]:
     return findings
 
 
+def ending_acceptances(project: Path, config: Table) -> list[Table]:
+    """Those that count again within accept_warn_days: from that day on a gate in CI fails for everybody."""
+    decisions = {key: header(entry(project / "decisions", key)) for key in keys(project / "decisions")}
+    return [
+        {"package": written(key), "name": name, "until": terms["until"], "days": days, "reason": terms["reason"]}
+        for key, decision in decisions.items()
+        for name, terms in decision.get("accepted", {}).items()
+        if "until" in terms and 0 < (days := (terms["until"] - today()).days) <= config["accept_warn_days"]
+    ]
+
+
 def stale(options: argparse.Namespace) -> int:
     """Offline: advisories finds the new ones."""
     project = find_project()
@@ -4422,6 +4545,10 @@ def stale(options: argparse.Namespace) -> int:
     findings = stale_findings(project, config)
     print("\n".join(f"{key}: {text}" for _, key, text in findings) or "Nothing is stale")
     options.result["findings"] = [{"kind": kind, "package": written(key), "text": text} for kind, key, text in findings]
+    options.result["ending"] = ending = ending_acceptances(project, config)
+    for each in ending:
+        days = "1 day" if each["days"] == 1 else f"{each['days']} days"
+        warn(f"{each['package']}: {each['name']} counts again in {days}, from {each['until']} on: {each['reason']}")
     return conclude({"stale"} if findings else set(), config, options.result)
 
 
@@ -5882,10 +6009,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--gradle-cache", action="store_true", help="every version Gradle has downloaded on this machine"
     )
     asking.add_argument("--since", help="YYYY-MM-DD: only advisories published from that day on")
+    asking.add_argument("--open", action="store_true", help="only what needs an answer, one line if nothing does")
     taking = command("newest", newest, "the newest version that is old enough and has no open advisory", "package")
     taking.add_argument("--versions", action="append", help="a range, repeatable: only within it")
     command("compare", compare, "is a copied file the published one, and of which version", "package", "file")
-    command("stale", stale, "due reminders, old facts, waiting proposals, expired acceptances")
+    command("stale", stale, "due reminders, old facts, waiting proposals, acceptances that ended or soon will")
     counting = command("stats", stats, "the whole project in numbers: direct, transitive, approved, open. Offline")
     counting.add_argument("--all", action="store_true", help="one line for each project this machine knows")
 

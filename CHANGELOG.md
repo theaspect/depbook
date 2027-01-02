@@ -3,6 +3,16 @@
 What a user of depbook notices, newest on top. The reasons are in the
 [decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
 
+## 0.12.0
+
+For scheduled runs in CI.
+
+**New:**
+- `advisories --open` prints only what needs an answer, and one line when nothing does.
+- `stale` warns 7 days before an acceptance ends, with exit 0. The setting `accept_warn_days` changes that.
+- A full `advisories --used` names acceptances that can go, as no source has that advisory for a version in use any more.
+- The setting `gradle_gaps` names configurations nobody ships, where a dependency that Gradle can't resolve is a note and not exit 2.
+
 ## 0.11.0
 
 After the update run `advisories --used` once, with Gradle where the project has it: `stats` shows the new numbers from then on.
