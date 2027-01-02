@@ -3,6 +3,22 @@
 What a user of depbook notices, newest on top. The reasons are in the
 [decisions](https://github.com/theaspect/depbook/blob/main/.claude/specs/20-DECISIONS.md).
 
+## 0.11.0
+
+After the update run `advisories --used` once, with Gradle where the project has it: `stats` shows the new numbers from then on.
+
+**New:**
+- With Gradle, `advisories --used` says whether a library is used at runtime, and `stats` counts open advisories by that. So what ships is apart
+  from plugins, compilers and tests. What only a configuration of the project's own has is "perhaps": sort those with the new settings
+  `gradle_runtime` and `gradle_build`.
+- `audit` adds the same to a finding. It still fails for what isn't used at runtime: build tools run code too.
+
+**Fixed:**
+- `stats` said "direct, not approved 0" while it couldn't tell the versions of some. It shows `?` or `3+` then. After a run with Gradle it knows
+  them, and judges them by today's decisions.
+- Two labels in `stats`. Waiting proposals say from how many days on they count, and versions that the last `advisories --used` couldn't tell
+  are no longer called "unread", as files are.
+
 ## 0.10.1
 
 - `stats` says how severe the open advisories are, and `stats --all` how many are high or critical. Run `advisories --used` once for it.

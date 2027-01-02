@@ -2,6 +2,19 @@
 
 Newest on top. Each has a *Why*, and names the rejected alternative where there was one.
 
+## D065 — What ships is what Gradle has on a runtime classpath, or what a person says (2027-01-02)
+
+Every `...untimeClasspath` of a project counts, but those of tests and `buildSrc`. When one of them has gaps, or a build has none, a library
+that isn't there is "not known" and never "not at runtime". So is one in a configuration that is neither Gradle's nor Kotlin's own, until
+`gradle_runtime` or `gradle_build` names that. The exit codes don't change with it. Distinct names of common plugins (kapt, Kover,
+`developmentOnly`) are known as build-only. Names a project could use for something else (`console`, `shadow`) are not.
+*Why:* in a large project most open advisories came from plugins, generators and tests, and somebody sorted them by hand. An application
+server reached the image through a configuration of its own, and would have been "not at runtime". Rejected: guessing by such a
+configuration's name; counting only modules that build something runnable, since one deployed in another way would be hidden; leaving out what
+isn't at runtime, since a build tool runs code next to the credentials; `dev` in npm's lock file, since bundled pages often have all their
+packages there; letting a gap leave alone what only plugins have, since the part that is missing could bring the same library: the output
+names the configuration with the gap instead.
+
 ## D064 — `stats` is offline, and never judges (2027-01-01)
 
 It counts from the files, exits with 0, and says "unknown" where no lock file tells what comes along. `advisories --used` over the whole

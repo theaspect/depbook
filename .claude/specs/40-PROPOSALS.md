@@ -130,6 +130,17 @@ With Gradle `audit` already judged every version in use, and says "no" with the 
 - Built after a first try on a large project (0.10.1): copied files apart from direct ones, and open advisories by severity. Most were low,
   and one total looked worse than it was. Those without a severity have a line too, or they would seem harmless.
 
+## After 0.10.1: a run with Gradle on a large project (0.11.0, 2027-01-01)
+
+- Built: open advisories at runtime apart from the others (D065), with settings for a project's own configurations, which are "not known".
+- Not built: leaving out library modules that nobody deploys. They count too much, and never too little.
+- Built: `stats` keeps what Gradle resolved, and judges it. It showed "not approved 0" beside many that it couldn't tell.
+- Changed: old versions that only a tool brings were to be no finding in `audit`. They stay one, and it says that they aren't used at
+  runtime. To approve one only for the tool's folder there is `limit`.
+- Changed after a second run: two configurations of a coverage plugin couldn't be resolved, and made everything "not known" without
+  saying why. Asked for was that plugins' libraries stay "not at runtime" then. Instead such common configurations are known, and a gap
+  is named. Built: a setting with a comma is refused, and a name that sorts nothing is told.
+
 ## After 0.6.0: a reviewed copy that clears a version (2026-12-30)
 
 *Asked for:* when only a project's own feed flags a version, and the copy GitHub reviewed leaves it out, don't count it.

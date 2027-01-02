@@ -41,7 +41,7 @@ Packages: `npm:@scope/name`, `maven:group:artifact`, `pypi:name`, `github:owner/
 which may change with any release.
 - Always there: `format` (1; refuse one you don't know), `complete` (false when it stopped early, with `error`), `exit`, and `messages`, the
   text for people.
-- `advisories`: `packages`, each with its `files` and `advisories`, and those with all `ids`, `severity`, `title`, `malware`, `accepted`,
+- `advisories`: `packages`, each with its `files`, `runtime` (with `--used`: whether it gets into the product, or null when nobody can say, with the Gradle `configurations` to sort) and `advisories`, and those with all `ids`, `severity`, `title`, `malware`, `accepted`,
   `published`, `coming_fix` (a fix that is still too new, with the day it isn't), `cleared` (by GitHub's review), `counts` (whether it fails the run) and what each of the `sources` says: `affected`, `not affected`,
   `can't tell` or `not listed`.
 - Also there: `unanswered` with a `reason` (`http-404`, `timeout`, `limit`, `no-answer`, `unreadable`, `unknown-version`), `osv_only`,
@@ -58,6 +58,19 @@ which may change with any release.
   without `--in`, `--since`, `--from` or names. So run that first when the day it shows is old. An `accept` since then isn't counted yet.
 - An open advisory counts once: as direct, else as *copied* (a pinned file, which the `direct` column leaves out), else as transitive. Its
   severity is the worst that a source gives. `high+` in `--all` is high and critical together.
+- *Runtime* is what Gradle has on a `runtimeClasspath`, but for tests and `buildSrc`. *Not at runtime* are its plugins, compilers and tests, and
+  GitHub Actions: they still run code, on the build's machine. *Not known* is all of npm and Python, and what Gradle couldn't resolve.
+- **A configuration of the project's own is not known either,** as it may be copied into the product: an application server, an agent.
+  `advisories --used` names them. Look at what the build does with each, then sort it: `config gradle_runtime=server gradle_runtime=agent`,
+  or `config gradle_build=generator`. That replaces the whole list, so name all. When unsure leave it out.
+- **What Gradle couldn't resolve** in a configuration that may ship makes everything *not known* that isn't on a `runtimeClasspath`:
+  the missing part could bring it. `advisories --used` names that configuration, in JSON as `runtime_gaps`. If nobody ships it,
+  add it to `gradle_build`.
+- *Runtime* may be more than what ships: each module counts, also a library module that no one deploys by itself. It can have an older version
+  there than the service that uses it. The files of an advisory name the modules.
+- What Gradle said is judged by today's decisions. A dependency that changed in the files since then is judged without it.
+- *Versions unknown* under the advisories: that run couldn't tell some versions, mostly as Gradle didn't run or a lock file is missing. In JSON
+  it is `unread` among the `gaps`. *Waiting* counts only proposals older than `proposed_days`.
 - `--all` exits with 2 when a project can't be read. It shows other projects' numbers: for the user, never to be written into a project.
 - In JSON: `decisions`, `ecosystems` and `scopes` of the decided packages, `in_use` by ecosystem (`transitive` is null when unknown), `direct`, `transitive_rejected`, `copied_files`,
   `advisories` (null when never asked), `attention`, `unread`. With `--all` the same for each of `projects`.
@@ -538,6 +551,8 @@ Each project's facts are in its own repository. `~/.depbook` on this machine say
 | `maven_urls` | Maven Central, Gradle's plugin portal | Where to look for a release's date, such as https://repo.gradle.org/gradle/libs-releases. Give them all |
 | `audit_ignore` | none | Files and folders `audit` leaves out: `config audit_ignore=src/test/fixtures` |
 | `gradle_plugins` | Kotlin's | Under which package a plugin is decided: `config gradle_plugins=com.x.id:com.x:x-gradle`. Else `com.x.id:com.x.id.gradle.plugin` |
+| `gradle_runtime` | none | Gradle configurations that get into the product, beside every `runtimeClasspath`: `config gradle_runtime=server` |
+| `gradle_build` | none | Those that don't, such as a code generator's |
 | `gradle_env` | none | Environment variables Gradle gets besides the harmless ones: `config gradle_env=REPO_PASSWORD` |
 | `pin_actions` | true | Whether `audit` wants GitHub Actions pinned by commit |
 | `pin_images` | true | Whether `audit` wants Docker images pinned by digest |

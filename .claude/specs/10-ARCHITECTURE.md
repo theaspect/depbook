@@ -47,6 +47,7 @@ leave the book.
 - It goes through `allprojects { }`. A plain loop fails: Gradle lets a configuration be resolved only under its
   project's lock.
 - It hooks `projectsEvaluated`, which also fires for `buildSrc` and included builds.
+- It names the configuration of each library, and says `classpath` for each `...untimeClasspath`, also when that is empty. `ships` sorts them.
 - It writes to a file. The Gradle daemon can outlive the call and would keep a pipe open.
 
 ## Limits

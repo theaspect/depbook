@@ -6,7 +6,7 @@ import json
 from unittest import mock
 
 import depbook
-from tests.support import DECISION, TODAY, ProjectTest, osv_advisory
+from tests.support import DECISION, TODAY, ProjectTest, ago, osv_advisory
 
 LOCK = {"packages": {"node_modules/a": {"version": "1.4.1"}, "node_modules/b": {"version": "2.0.0"}}}
 
@@ -96,12 +96,12 @@ class Stats(ProjectTest):
         self.assertIn("Not everything was answered: no-answer", self.stats())
 
     def totals(self, *packages):
-        """Keeps the totals of a run that found these: (package, advisory, severity)."""
+        """Keeps the totals of a run that found these: (package, advisory, severity, runtime)."""
         told = [
-            {"package": package, "advisories": [{"id": name, "severity": severity, "counts": True}]}
-            for package, name, severity in packages
+            {"package": package, "advisories": [{"id": name, "severity": severity, "counts": True}], "runtime": runtime}
+            for package, name, severity, runtime in packages
         ]
-        count = len({name for _, name, _ in packages})
+        count = len({each[1] for each in packages})
         result = {"packages": told, "tally": {"advisories": count, "answered": 0, "open": count}}
         usage = depbook.read_usage(self.project, depbook.load_config(self.project))
         depbook.keep_totals(self.project, usage, {("npm/copy", "1.0")}, result, set())
@@ -109,10 +109,11 @@ class Stats(ProjectTest):
     def test_copies_and_severities(self):
         self.file("package.json", {"dependencies": {"a": "^1.4.0"}})
         self.totals(
-            ("npm:a", "GHSA-1", "low"),
-            ("npm:copy", "GHSA-1", "high"),  # the same one: counted once, as the worst that was said
-            ("npm:copy", "GHSA-2", "critical"),
-            ("npm:b", "GHSA-3", "unknown"),
+            ("npm:a", "GHSA-1", "low", True),
+            ("npm:copy", "GHSA-1", "high", None),  # the same one: counted once, as the worst that was said
+            ("npm:copy", "GHSA-2", "critical", False),
+            ("npm:b", "GHSA-3", "unknown", None),
+            ("npm:b", "GHSA-3", "unknown", False),
         )
         output = self.stats()
         for row in (
@@ -123,21 +124,39 @@ class Stats(ProjectTest):
             "high 1",
             "low 0",
             "unknown 1",
+            "runtime, high or critical 1",
+            "runtime, lower or unknown 0",
+            "not at runtime 1",
+            "not known 1",
         ):
             self.shows(row, output)
         self.shows(f"project (here) 0 1 ? 1 3 2+ {TODAY} 0 0", self.stats("--all"))
 
-    def test_what_gradle_said_the_last_time(self):
-        self.file("build.gradle", "dependencies { implementation 'g:a:1.0' }")
-        self.shows("maven 0 1 ?", self.stats())
-        counts = {"direct": 1, "transitive": 7, "complete": True, "as_of": None}
-        tally = {"advisories": 0, "answered": 0, "open": 0, "open_direct": 0, "open_transitive": 0}
-        kept = {"asked": "2026-12-30", "advisories": tally, "gaps": [], "in_use": {"maven": counts, "pypi": counts}}
-        depbook.remember(depbook.last_run(self.project), kept)
-        self.shows("maven 0 1 7", self.stats())
-        self.shows("maven: transitive as of 2026-12-30", self.stats())
-        self.assertNotIn("pypi", self.stats())  # gone since then
-        self.shows("not known yet: advisories --used", self.stats())  # 0.10.0 kept no severities
+    def test_totals_of_older_versions(self):
+        """0.10.0 kept neither severities nor uses."""
+        tally = {"advisories": 1, "answered": 0, "open": 1, "open_direct": 1, "open_transitive": 0}
+        depbook.remember(
+            depbook.last_run(self.project), {"asked": "2026-12-30", "advisories": tally, "gaps": [], "in_use": {}}
+        )
+        output = self.stats()
+        self.shows("open, direct 1", output)
+        self.assertEqual(output.count("not known yet: advisories --used"), 2)
+
+    def test_a_proposal_needs_attention_once_it_waits_too_long(self):
+        proposed = DECISION.replace("approved", "proposed")
+        self.decide(proposed.replace("2026-12-26", ago(3).isoformat()))
+        self.shows("proposed 1", self.stats())
+        self.shows("waiting over 14 days 0", self.stats())
+        depbook.write(self.project / "config.toml", 'group = "work"\nproposed_days = 2\n')
+        self.shows("waiting over 2 days 1", self.stats())
+
+    def test_versions_unknown_are_no_unread_files(self):
+        self.file("package.json", {"dependencies": {"a": "1.4.1"}})  # without a lock file
+        self.run_command("advisories", "--used")
+        output = self.stats()
+        self.shows("unread 0", output)
+        self.assertRegex(output, "Not everything was answered: .*versions unknown")
+        self.assertIn("unread", self.told()["advisories"]["gaps"])  # a script finds the same name as before
 
     def test_all_projects(self):
         self.file("package.json", {"dependencies": {"a": "^1.4.0"}})

@@ -221,6 +221,152 @@ dependencies {
         self.decide(DECISION.replace("approved", "rejected"), "maven/g/deep")
         self.assertIn("maven/g/deep: Rejected here, but another package brings it in", self.run_command("audit")[1])
 
+    def shipped(self, *releases, configuration="runtimeClasspath", folder=""):
+        """What Gradle says of a classpath and of all that is on it."""
+        where = str(self.project.parent / folder)
+        lines = [("classpath", configuration, "", where)]
+        for name, version in releases:
+            lines.append(("library", name, version, where, configuration))
+        return lines
+
+    def uses(self):
+        """{package@version: whether it is used at runtime} from advisories --used."""
+        output = self.run_command("advisories", "--used", "--output", "json")[1]
+        told = json.loads(output[output.index("{") :])  # after what goes to stderr
+        return {f"{each['package']}@{each['version']}": each["runtime"] for each in told["packages"]}
+
+    def test_what_is_on_a_runtime_classpath(self):
+        self.gradle_project()
+        self.file(".github/workflows/x.yml", "jobs:\n  a:\n    steps:\n      - uses: o/act@v1\n")
+        self.file("package-lock.json", {"packages": {"node_modules/n": {"version": "1.0.0", "dev": True}}})
+        tool = ("plugin", "g:tool", "1", str(self.project.parent))
+        run = self.gradle_says(
+            *self.shipped(("g:a", "1.4.1")),
+            *self.shipped(("g:junit", "5"), configuration="testRuntimeClasspath"),
+            *self.shipped(("g:it", "1"), configuration="integrationTestRuntimeClasspath"),
+            *self.shipped(("g:src", "1"), folder="buildSrc"),
+            tool,
+        )
+        told = self.uses()
+        self.assertEqual(
+            {name: told[name] for name in told if name.startswith("maven:")},
+            {"maven:g:a@1.4.1": True, "maven:g:junit@5": False, "maven:g:it@1": False, "maven:g:src@1": False}
+            | {"maven:g:tool@1": False},
+        )
+        self.assertIsNone(told["npm:n@1.0.0"])
+        self.assertIs(next(use for name, use in told.items() if name.startswith("github:o/act")), False)
+        # Something is missing there, or nothing is called so: then nobody can say that the rest doesn't ship
+        run.return_value.append(("unresolved", "g:gone:1", "runtimeClasspath"))
+        self.assertEqual((self.uses()["maven:g:a@1.4.1"], self.uses()["maven:g:tool@1"]), (True, None))
+        run.return_value[:] = [("build", str(self.project.parent), ""), tool]
+        self.assertIsNone(self.uses()["maven:g:tool@1"])
+
+    def test_a_configuration_of_ones_own_may_ship(self):
+        """An application server that is unpacked into the image is on no runtimeClasspath."""
+        self.gradle_project()
+        self.gradle_says(
+            *self.shipped(("g:a", "1.4.1")),
+            *self.shipped(("g:server", "1"), configuration="server"),
+            *self.shipped(("g:a", "1.4.1"), ("g:gen", "1"), configuration="generator"),
+            *self.shipped(("g:api", "1"), configuration="compileClasspath"),
+        )
+        told = self.uses()
+        self.assertEqual(
+            [told[f"maven:g:{name}"] for name in ("a@1.4.1", "server@1", "gen@1", "api@1")], [True, None, None, False]
+        )
+        depbook.write(
+            self.project / "config.toml", 'group = "work"\ngradle_runtime = ["server"]\ngradle_build = ["generator"]\n'
+        )
+        told = self.uses()
+        self.assertEqual([told[f"maven:g:{name}"] for name in ("server@1", "gen@1")], [True, False])
+
+    def test_common_plugins_have_configurations_that_nobody_ships(self):
+        self.gradle_project()
+        names = [
+            "implementationDependenciesMetadata",
+            "kapt",
+            "kaptClasspath_kaptKotlin",
+            "koverJvmAgent",
+            "developmentOnly",
+            "gspCompile",
+        ]
+        lines = [self.shipped((f"g:{name}", "1"), configuration=name) for name in [*names, "shadow", "console"]]
+        where = str(self.project.parent)
+        self.gradle_says(
+            *self.shipped(("g:a", "1.4.1")),
+            *(line for some in lines for line in some),
+            ("unresolved", "g:gone:1", "koverJvmReporter", where, "library"),
+            ("unresolved", "g:gone:1", "runtimeClasspath", str(self.project.parent / "buildSrc"), "library"),
+            ("unresolved", "g:gone:1", "classpath", where, "plugin"),
+        )
+        told = self.uses()
+        self.assertEqual([told[f"maven:g:{name}@1"] for name in names], [False] * len(names))
+        self.assertEqual([told[f"maven:g:{name}@1"] for name in ("shadow", "console")], [None, None])
+
+    def test_what_gradle_could_not_resolve_is_named(self):
+        self.gradle_project()
+        where = str(self.project.parent)
+        gone = [("unresolved", "g:gone:1", "server", str(self.project.parent / name), "library") for name in ("x", "y")]
+        marker = ("plugin", "p:p.gradle.plugin", "1", where)
+        self.gradle_says(*self.shipped(("g:b", "1")), ("plugin", "g:a", "1.6.0", where), marker, *gone)
+        output = self.run_command("audit")[1]
+        self.assertIn("perhaps used at runtime: Gradle couldn't resolve all of its configuration server", output)
+        self.assertEqual(output.count("UNSURE Gradle couldn't resolve g:gone:1"), 1)
+        output = self.run_command("advisories", "--used", "--output", "json")[1]
+        told = json.loads(output[output.index("{") :])
+        self.assertEqual(told["runtime_gaps"], ["Gradle couldn't resolve all of its configuration server"])
+        self.assertTrue(all("configurations" in each for each in told["packages"]))
+        self.assertIs(self.uses()["maven:p:p.gradle.plugin@1"], False)  # it has no code
+        self.run_command("config", "gradle_build=server")
+        self.assertIs(self.uses()["maven:g:a@1.6.0"], False)
+        self.assertNotIn("no library in a configuration", self.run_command("advisories", "--used")[1])
+
+    def test_a_setting_that_sorts_nothing_is_told(self):
+        self.gradle_project()
+        self.gradle_says(*self.shipped(("g:a", "1.4.1")), *self.shipped(("g:s", "1"), configuration="server"))
+        self.run_command("config", "gradle_runtime=server", "gradle_runtime=sever")
+        output = self.run_command("advisories", "--used")[1]
+        self.assertIn("no library in a configuration sever,", output)
+        self.assertNotIn("configuration server,", output)
+        code, output = self.run_command("config", "gradle_runtime=server,agent")
+        self.assertEqual(code, depbook.UNSURE)
+        self.assertIn("takes one name each time", output)
+
+    def test_an_unsorted_configuration_is_named(self):
+        self.gradle_project()
+        self.gradle_says(*self.shipped(("g:b", "1")), *self.shipped(("g:a", "1.6.0"), configuration="server"))
+        self.assertIn("perhaps used at runtime: in Gradle's configuration server", self.run_command("audit")[1])
+
+    def test_audit_says_what_is_on_no_runtime_classpath(self):
+        self.gradle_project()
+        where = str(self.project.parent)
+        self.gradle_says(*self.shipped(("g:a", "1.4.1")), ("plugin", "g:a", "1.0", where))
+        code, output = self.run_command("audit")
+        self.assertEqual(code, depbook.NO)  # a plugin runs code as well
+        self.assertRegex(output, r"maven/g/a@1\.0: Not approved.*It is not used at runtime")
+
+    def stats_rows(self):
+        return [" ".join(line.split()) for line in self.run_command("stats")[1].splitlines()]
+
+    def test_stats_goes_by_what_gradle_said_the_last_time(self):
+        self.gradle_project()
+        rows = self.stats_rows()
+        self.assertIn("direct, not approved ?", rows)  # not 0: nobody knows the version
+        self.assertIn("maven 1 1 ?", rows)
+        run = self.gradle_says(*self.shipped(("g:a", "1.6.0"), ("g:deep", "1")))
+        self.run_command("advisories", "--used")
+        run.reset_mock()
+        rows = self.stats_rows()
+        self.assertIn("direct, not approved 1", rows)
+        self.assertIn("direct, can't tell 0", rows)
+        self.assertIn("maven 1 1 1", rows)
+        self.assertIn(f"maven: transitive as of {depbook.today()}", rows)
+        self.decide(DECISION.replace("~1.4.0", "~1.6.0"), "maven/g/a")
+        self.assertIn("direct, not approved 0", self.stats_rows())  # by today's decisions
+        self.file("build.gradle.kts", 'dependencies { implementation("g:a:2.0") }')
+        self.assertIn("direct, not approved 1", self.stats_rows())  # what changed since isn't judged by the old answer
+        run.assert_not_called()
+
     def test_gradle_does_not_run_before_its_plugins_are_approved(self):
         run = self.gradle_says(("library", "g:a", "1.4.1"))
         for text in (
